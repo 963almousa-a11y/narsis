@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '1.5';
+  const VERSION = '1.5.1';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -869,15 +869,48 @@
   const daysAgo = d => Math.max(0, Math.round((Date.now() - new Date(d).getTime()) / 864e5));
   const agoText = n => n === 0 ? 'اليوم' : n === 1 ? 'أمس' : n === 2 ? 'قبل يومين' : n <= 10 ? 'قبل ' + n + ' أيام' : 'قبل ' + n + ' يوماً';
 
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // الاتصال الضعيف (3G أو VPN) يقطع بعض الطلبات: نعيد المحاولة مرتين مع مهلة لكل طلب
+  async function fetchRetry(url, tries, timeoutMs) {
+    let last;
+    for (let a = 0; a < (tries || 3); a++) {
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeoutMs || 25000);
+      try {
+        const r = await fetch(url, { credentials: 'omit', signal: ctl.signal });
+        clearTimeout(t);
+        if ((r.status === 429 || r.status >= 500) && a < (tries || 3) - 1) { last = new Error('HTTP ' + r.status); await sleep(1500 * (a + 1)); continue; }
+        return r;
+      } catch (e) {
+        clearTimeout(t); last = e;
+        if (a < (tries || 3) - 1) await sleep(1500 * (a + 1));
+      }
+    }
+    throw last;
+  }
+  const netMsg = () => navigator.onLine === false
+    ? 'لا يوجد اتصال بالإنترنت. سيُعاد البحث تلقائياً عند عودة الاتصال.'
+    : 'تعذّر الاتصال بفهرس الصور (Earth Search) بعد ثلاث محاولات. قد يكون الاتصال ضعيفاً أو أن VPN يحجب الخادم: جرّب Wi-Fi أو أوقف VPN، ثم اضغط «إعادة المحاولة».';
+
   function rangeReader(url, counter) {
     return async (start, end) => {
       const key = url + '#' + start + '-' + end;
       if (rangeCache.has(key)) return rangeCache.get(key);
-      const ctl = new AbortController();
-      const r = await fetch(url, { headers: { Range: 'bytes=' + start + '-' + (end - 1) }, signal: ctl.signal, credentials: 'omit' });
-      if (r.status === 200) { ctl.abort(); throw new Error('الخادم لا يدعم القراءة الجزئية'); }
-      if (r.status !== 206) throw new Error('HTTP ' + r.status);
-      const b = new Uint8Array(await r.arrayBuffer());
+      let b;
+      for (let a = 0; ; a++) {
+        const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+        try {
+          const r = await fetch(url, { headers: { Range: 'bytes=' + start + '-' + (end - 1) }, signal: ctl.signal, credentials: 'omit' });
+          if (r.status === 200) { ctl.abort(); throw Object.assign(new Error('الخادم لا يدعم القراءة الجزئية'), { fatal: true }); }
+          if (r.status !== 206) throw Object.assign(new Error('HTTP ' + r.status), { fatal: r.status < 500 && r.status !== 429 });
+          b = new Uint8Array(await r.arrayBuffer());
+          clearTimeout(t);
+          break;
+        } catch (e) {
+          clearTimeout(t);
+          if (e.fatal || a >= 2) throw e;
+          await sleep(1000 * (a + 1));
+        }
+      }
       counter.bytes += b.length;
       rangeCache.set(key, b); rangeCacheBytes += b.length;
       while (rangeCacheBytes > 40e6 && rangeCache.size) {
@@ -908,7 +941,7 @@
       const tries = [base + '&sortby=-properties.datetime&query=' + encodeURIComponent(JSON.stringify({ 'eo:cloud_cover': { lt: 60 } })), base + '&sortby=-properties.datetime', base];
       for (const u of tries) {
         let r;
-        try { r = await fetch(u, { credentials: 'omit' }); } catch (e) { throw new Error('تعذّر الاتصال بفهرس الصور (Earth Search)'); }
+        try { r = await fetchRetry(u); } catch (e) { throw new Error(netMsg()); }
         if (!r.ok) continue;
         const js = await r.json();
         feats = (js.features || []).filter(f => f.assets && f.assets.red && f.assets.nir && f.assets.scl && f.properties && f.properties.datetime);
@@ -1139,6 +1172,9 @@
     water: ['ماء', [40, 110, 200]], dense: ['نبات كثيف', [22, 110, 44]], mid: ['نبات متوسط', [86, 160, 62]], sparse: ['نبات متفرق', [176, 200, 96]],
     bright: ['سطح فاتح: تربة جافة أو صخر فاتح أو مبانٍ', [226, 206, 150]], dark: ['سطح داكن: صخر داكن أو تربة رطبة أو ظلال', [122, 92, 70]]
   };
+  const stSearchCache = new Map();
+  // عند عودة الاتصال يُعاد البحث الذي فشل تلقائياً
+  addEventListener('online', () => { if (A && A.mode === 'studio' && A.status.scenes === 'fail') stSearch(); });
   const stN = side => Math.min(512, Math.max(100, Math.round(side / 10)));
   const bandKey = b => NC.S2_BANDS[b].key;
   const pctS = v => v > 0 && v < 0.005 ? 'أقل من 1%' : pct(v);
@@ -1189,14 +1225,15 @@
       const b = NC.squareBox(an.center, Math.max(an.side, 600), 17).bounds, now = new Date(), from = new Date(now.getTime() - st.months * 30.44 * 864e5);
       const dt = from.toISOString().slice(0, 10) + 'T00:00:00Z/' + now.toISOString().slice(0, 19) + 'Z', bbox = [b.w, b.s, b.e, b.n].map(v => v.toFixed(6)).join(',');
       const q = st.cloud < 100 ? '&query=' + encodeURIComponent(JSON.stringify({ 'eo:cloud_cover': { lte: st.cloud } })) : '';
-      let feats = [];
-      outer: for (const coll of S2_COLLS) {
+      const ck = bbox + '|' + st.months + '|' + st.cloud, hit = stSearchCache.get(ck);
+      let feats = hit && Date.now() - hit.t < 6e5 ? hit.feats : [];
+      if (!feats.length) outer: for (const coll of S2_COLLS) {
         const base = STAC + '?collections=' + coll + '&bbox=' + bbox + '&datetime=' + encodeURIComponent(dt);
         for (const first of [base + '&limit=100&sortby=-properties.datetime' + q, base + '&limit=100', base + '&limit=50']) {
           let url = first, got = [], answered = false;
           for (let page = 0; url && page < 6; page++) {
             let r;
-            try { r = await fetch(url, { credentials: 'omit' }); } catch (e) { throw new Error('تعذّر الاتصال بفهرس الصور (Earth Search)'); }
+            try { r = await fetchRetry(url); } catch (e) { throw new Error(netMsg()); }
             if (!alive()) return;
             if (!r.ok) break;
             answered = true;
@@ -1208,6 +1245,7 @@
           if (answered) { feats = got; if (feats.length) break outer; break; }
         }
       }
+      if (feats.length) stSearchCache.set(ck, { t: Date.now(), feats });
       const byDate = new Map();
       feats.filter(f => f.assets && f.assets.red && f.assets.scl && f.properties && f.properties.datetime && (f.properties['eo:cloud_cover'] ?? 0) <= st.cloud && Date.parse(f.properties.datetime) >= from.getTime() - 864e5)
         .forEach(f => { const d = f.properties.datetime.slice(0, 10); if (!byDate.has(d)) byDate.set(d, []); byDate.get(d).push(f); });
