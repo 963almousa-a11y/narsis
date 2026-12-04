@@ -1360,9 +1360,14 @@
   const RAMP_FIRE = ramp([[0, 40, 90, 50], [0.3, 230, 220, 150], [0.6, 240, 140, 40], [0.85, 200, 40, 25], [1, 90, 10, 10]]);
   const RAMP_SNOW = ramp([[0, 110, 80, 50], [0.45, 190, 175, 150], [0.6, 150, 200, 235], [1, 255, 255, 255]]);
   const RAMPS = { ndvi: RAMP_NDVI, water: RAMP_NDWI, rainbow: RAMP_RAINBOW, soil: RAMP_SOIL, diverge: RAMP_DIVERGE, fire: RAMP_FIRE, snow: RAMP_SNOW };
+  // تُضاف تدرّجات الرادار بعد تعريفها أدناه
+  const addRamp = (k, f) => { RAMPS[k] = f; };
 
   /** مفسّر معادلات آمن (بلا eval): أرقام، قنوات B1…B12 وB8A، + − × ÷ ^، أقواس، sqrt abs log exp min max */
-  const FNS = { sqrt: [1, Math.sqrt], abs: [1, Math.abs], log: [1, Math.log], exp: [1, Math.exp], min: [2, Math.min], max: [2, Math.max] };
+  const FNS = { sqrt: [1, Math.sqrt], abs: [1, Math.abs], log: [1, Math.log], exp: [1, Math.exp], min: [2, Math.min], max: [2, Math.max], db: [1, x => 10 * Math.log10(x)] };
+  const SAR_BANDS = { vv: 'VV', vh: 'VH' };
+  // ترتيب القنوات: B1…B12 ثم قنوات الرادار
+  const bandOrder = (a, b) => { const na = /^B/.test(a) ? parseFloat(a.slice(1)) : 100, nb = /^B/.test(b) ? parseFloat(b.slice(1)) : 100; return na - nb || (a < b ? -1 : a > b ? 1 : 0); };
   function compileFormula(src) {
     const s = normDigits(String(src == null ? '' : src)).replace(/[×✕]/g, '*').replace(/÷/g, '/').replace(/[−–]/g, '-').replace(/،/g, ',').trim();
     if (!s) throw new Error('اكتب معادلة أولاً، مثل (B8-B4)/(B8+B4)');
@@ -1381,6 +1386,7 @@
       } else if (m[3]) {
         const w = m[3].toLowerCase();
         if (BAND_ALIAS[w]) toks.push({ t: 'band', v: BAND_ALIAS[w] });
+        else if (SAR_BANDS[w]) toks.push({ t: 'band', v: SAR_BANDS[w] });
         else if (FNS[w]) toks.push({ t: 'fn', v: w });
         else if (/^b(8a|\d+)$/.test(w)) throw new Error('القناة ' + m[3].toUpperCase() + ' غير موجودة في صور L2A');
         else throw new Error('كلمة غير معروفة: «' + m[3] + '»');
@@ -1432,7 +1438,7 @@
     const root = expr();
     if (p < toks.length) throw new Error(isOp(')') ? 'قوس زائد' : 'رمز في غير مكانه: «' + toks[p].v + '»');
     if (!bands.size) throw new Error('المعادلة لا تستخدم أي قناة');
-    return { src: s, bands: [...bands].sort((a, b) => parseFloat(a.slice(1)) - parseFloat(b.slice(1))), mk: root };
+    return { src: s, bands: [...bands].sort(bandOrder), mk: root };
   }
 
   /** انعكاسية سطحية من القيم الخام؛ صفر = بلا بيانات */
@@ -1827,6 +1833,267 @@
     return o;
   }
 
+  /* ---------- الرادار Sentinel-1: القراءة والترشيح والماء والسفن ومواعيد المرور ---------- */
+  // معامل المعايرة التقريبي لمنتجات GRDH: جدول sigmaNought يدور حول هذه القيمة عبر عرض المسح،
+  // فالقيم بالديسيبل تقريبية بنحو ±1.5 dB، أما المقارنة بين تاريخين من المسار نفسه فلا تتأثر
+  const S1_ASIG = 320;
+  const toDb = x => 10 * Math.log10(x);
+  /** يقرأ ملف NumPy (.npy) كما يعيده خادم البلاطات: {shape, dtype, data} */
+  function parseNpy(buf) {
+    const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (u8.length < 12 || u8[0] !== 0x93 || String.fromCharCode(u8[1], u8[2], u8[3], u8[4], u8[5]) !== 'NUMPY') throw new Error('ملف بيانات الرادار غير صالح');
+    const major = u8[6], dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const hstart = major >= 2 ? 12 : 10, hlen = major >= 2 ? dv.getUint32(8, true) : dv.getUint16(8, true);
+    let header = '';
+    for (let i = hstart; i < hstart + hlen && i < u8.length; i++) header += String.fromCharCode(u8[i]);
+    const descr = /'descr'\s*:\s*'([^']+)'/.exec(header), fo = /'fortran_order'\s*:\s*(True|False)/.exec(header), sh = /'shape'\s*:\s*\(([^)]*)\)/.exec(header);
+    if (!descr || !sh) throw new Error('ترويسة ملف الرادار غير مفهومة');
+    if (fo && fo[1] === 'True') throw new Error('ترتيب Fortran غير مدعوم');
+    const shape = sh[1].split(',').map(s => s.trim()).filter(Boolean).map(Number), d = descr[1];
+    const size = parseInt(d.slice(2), 10), key = d[1] + size;
+    const T = { u1: Uint8Array, b1: Uint8Array, i1: Int8Array, u2: Uint16Array, i2: Int16Array, u4: Uint32Array, i4: Int32Array, f4: Float32Array, f8: Float64Array }[key];
+    if (!T) throw new Error('نوع بيانات غير مدعوم: ' + d);
+    if (d[0] === '>' && size > 1) throw new Error('ترتيب البايتات غير مدعوم: ' + d);
+    const count = shape.reduce((a, b) => a * b, 1), off = hstart + hlen;
+    if (u8.length < off + count * size) throw new Error('ملف بيانات الرادار ناقص');
+    // نسخة جديدة حتى تبدأ المصفوفة على حدّ صحيح في الذاكرة
+    const data = new T(u8.slice(off, off + count * size).buffer, 0, count);
+    return { shape, dtype: d, data };
+  }
+  /** من القيم الرقمية (سعة) إلى معامل الارتداد الخطي σ0؛ الصفر أو القناع = بلا بيانات */
+  function s1Sigma0(dn, valid) {
+    const out = new Float32Array(dn.length), k = 1 / (S1_ASIG * S1_ASIG);
+    for (let i = 0; i < dn.length; i++) { const v = dn[i]; out[i] = v > 0 && (!valid || valid[i]) ? Math.max(v * v * k, 1e-5) : NaN; }
+    return out;
+  }
+  /** مرشح Lee للضجيج المرقّط على شدة خطية بنافذة win×win (صور متكاملة، فالزمن O(N²))؛ يتجاهل ما بلا بيانات */
+  function leeFilter(a, N, win, enl) {
+    const r = (win || 5) >> 1, cu2 = 1 / (enl || 4.4), out = new Float32Array(a.length), W = N + 1;
+    const S = new Float64Array(W * W), Q = new Float64Array(W * W), C = new Int32Array(W * W);
+    for (let y = 0; y < N; y++) {
+      let rs = 0, rq = 0, rc = 0;
+      for (let x = 0; x < N; x++) {
+        const v = a[y * N + x], k = (y + 1) * W + x + 1;
+        if (!isNaN(v)) { rs += v; rq += v * v; rc++; }
+        S[k] = S[k - W] + rs; Q[k] = Q[k - W] + rq; C[k] = C[k - W] + rc;
+      }
+    }
+    const box = (T, x0, y0, x1, y1) => T[y1 * W + x1] - T[y0 * W + x1] - T[y1 * W + x0] + T[y0 * W + x0];
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const p = y * N + x, v = a[p];
+      if (isNaN(v)) { out[p] = NaN; continue; }
+      const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(N, x + r + 1), y1 = Math.min(N, y + r + 1), c = box(C, x0, y0, x1, y1);
+      if (c < 3) { out[p] = v; continue; }
+      const m = box(S, x0, y0, x1, y1) / c, vr = Math.max(box(Q, x0, y0, x1, y1) / c - m * m, 0), ci2 = m > 0 ? vr / (m * m) : 0;
+      const w = ci2 > cu2 ? clamp((1 - cu2 / ci2) / (1 + cu2), 0, 1) : 0;
+      out[p] = m + w * (v - m);
+    }
+    return out;
+  }
+  /** عتبة Otsu بين فئتين في المدى lo–hi، مع مقياس الانفصال (0–1): فوق 0.5 تقريباً يعني توزيعاً ثنائي القمة */
+  function otsu(vals, lo, hi, bins) {
+    bins = bins || 128;
+    const h = new Float64Array(bins), w = (hi - lo) / bins;
+    let n = 0, sum = 0, sq = 0;
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i];
+      if (isNaN(v) || v < lo || v > hi) continue;
+      h[Math.min(bins - 1, Math.floor((v - lo) / w))]++; n++; sum += v; sq += v * v;
+    }
+    if (n < 20) return null;
+    const mu = sum / n, varT = Math.max(sq / n - mu * mu, 1e-12);
+    let w0 = 0, s0 = 0, best = -1, bi = 0;
+    for (let k = 0; k < bins - 1; k++) {
+      const c = lo + (k + 0.5) * w;
+      w0 += h[k]; s0 += h[k] * c;
+      if (!w0 || w0 === n) continue;
+      const m0 = s0 / w0, m1 = (sum - s0) / (n - w0), sb = (w0 / n) * (1 - w0 / n) * (m0 - m1) * (m0 - m1);
+      if (sb > best) { best = sb; bi = k; }
+    }
+    let a0 = 0;
+    for (let k = 0; k <= bi; k++) a0 += h[k];
+    return { thr: lo + (bi + 1) * w, sep: best / varT, w0: a0 / n, w1: 1 - a0 / n };
+  }
+  /** خريطة الماء من VV بالديسيبل بعد الترشيح: عتبة Otsu إن كان التوزيع ثنائي القمة، وإلا −18 dB.
+   *  1 ماء، 0 يابسة، 255 بلا بيانات. الظلال الرادارية خلف الجبال والأسطح الملساء جداً قد تُعدّ ماءً */
+  function waterMap(db, N, o) {
+    o = Object.assign({ lo: -30, hi: 0, fixed: -18, minThr: -24, maxThr: -13, minSep: 0.7 }, o || {});
+    const t = otsu(db, o.lo, o.hi, 140);
+    let thr = o.fixed, method = 'fixed';
+    if (t && t.sep >= o.minSep && t.thr >= o.minThr && t.thr <= o.maxThr && t.w0 >= 0.02 && t.w1 >= 0.02) { thr = t.thr; method = 'otsu'; }
+    if (o.force != null) { thr = o.force; method = 'shared'; }
+    let m = new Uint8Array(db.length);
+    for (let i = 0; i < db.length; i++) { const v = db[i]; m[i] = isNaN(v) ? 255 : v < thr ? 1 : 0; }
+    if (N) m = majority(m, N, 2);
+    let water = 0, valid = 0;
+    for (let i = 0; i < m.length; i++) if (m[i] !== 255) { valid++; if (m[i] === 1) water++; }
+    return { mask: m, thr, method, sep: t ? t.sep : 0, share: valid ? water / valid : 0, water, valid };
+  }
+  /** قناع البحر من VH (بعد الترشيح) حين لا يتوفر نموذج الارتفاع: البحر داكن جداً في VH حتى مع الرياح،
+   *  بخلاف VV الذي تخشّنه الأمواج. تُبقى المساحات الكبيرة المتصلة فقط */
+  function seaMaskVH(dbVH, N, o) {
+    o = Object.assign({ fixed: -22, minThr: -28, maxThr: -17, minSep: 0.7, minShare: 0.05 }, o || {});
+    const t = otsu(dbVH, -35, -5, 120);
+    const thr = t && t.sep >= o.minSep && t.thr >= o.minThr && t.thr <= o.maxThr ? t.thr : o.fixed;
+    const m0 = new Uint8Array(dbVH.length);
+    for (let i = 0; i < m0.length; i++) m0[i] = isNaN(dbVH[i]) ? 255 : dbVH[i] < thr ? 1 : 0;
+    const sm = majority(m0, N, 2), { lab, comps } = components(p => sm[p] === 1, N), big = new Set();
+    for (const c of comps) if (c.n >= o.minShare * N * N) big.add(c.id);
+    const out = new Uint8Array(sm.length);
+    for (let i = 0; i < out.length; i++) out[i] = sm[i] === 255 ? 255 : big.has(lab[i]) ? 1 : 0;
+    return { mask: out, thr };
+  }
+  /** مقارنة خريطتي ماء: 0 يابسة، 1 ماء دائم، 2 ماء جديد (فيضان)، 3 ماء انحسر، 255 بلا بيانات */
+  function floodChange(before, after, N) {
+    const n = before.length;
+    let lab = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = before[i], b = after[i];
+      lab[i] = a === 255 || b === 255 ? 255 : a && b ? 1 : b ? 2 : a ? 3 : 0;
+    }
+    if (N) lab = majority(lab, N, 4);
+    const counts = [0, 0, 0, 0];
+    let valid = 0;
+    for (let i = 0; i < n; i++) if (lab[i] !== 255) { counts[lab[i]]++; valid++; }
+    return { labels: lab, counts, valid };
+  }
+  /** تجميع البكسلات المتصلة (8 جيران) التي تحقق الشرط؛ lab رقم المجموعة لكل بكسل (0 = خارجها) */
+  function components(test, N) {
+    const lab = new Int32Array(N * N), comps = [], stack = new Int32Array(N * N);
+    for (let p = 0; p < N * N; p++) {
+      if (lab[p] || !test(p)) continue;
+      const id = comps.length + 1, c = { id, n: 0, sx: 0, sy: 0, x0: N, y0: N, x1: -1, y1: -1, px: [] };
+      let sp = 0;
+      stack[sp++] = p; lab[p] = id;
+      while (sp) {
+        const q = stack[--sp], x = q % N, y = (q / N) | 0;
+        c.n++; c.sx += x; c.sy += y;
+        if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+        if (c.px.length < 20000) c.px.push(q);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if ((!dx && !dy) || xx < 0 || yy < 0 || xx >= N || yy >= N) continue;
+          const r2 = yy * N + xx;
+          if (!lab[r2] && test(r2)) { lab[r2] = id; stack[sp++] = r2; }
+        }
+      }
+      c.cx = c.sx / c.n; c.cy = c.sy / c.n;
+      comps.push(c);
+    }
+    return { lab, comps };
+  }
+  // نسبة الماء حول كل بكسل في نافذة (2r+1)² (صورة متكاملة)
+  function waterAround(w, N, r) {
+    const W = N + 1, S = new Int32Array(W * W), C = new Int32Array(W * W), out = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) {
+      let rs = 0, rc = 0;
+      for (let x = 0; x < N; x++) {
+        const v = w[y * N + x], k = (y + 1) * W + x + 1;
+        if (v !== 255) { rc++; if (v === 1) rs++; }
+        S[k] = S[k - W] + rs; C[k] = C[k - W] + rc;
+      }
+    }
+    const box = (T, x0, y0, x1, y1) => T[y1 * W + x1] - T[y0 * W + x1] - T[y1 * W + x0] + T[y0 * W + x0];
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(N, x + r + 1), y1 = Math.min(N, y + r + 1), c = box(C, x0, y0, x1, y1);
+      out[y * N + x] = c ? box(S, x0, y0, x1, y1) / c : 0;
+    }
+    return out;
+  }
+  /** السفن: نقاط ساطعة جداً في VV الخام فوق البحر (عتبة نسبية لضجيج البحر، شبيهة بـ CFAR).
+   *  sea: 1 بحر، 0 يابسة، 255 بلا بيانات (من نموذج الارتفاع أو من VH، لأن الرياح تخشّن البحر في VV).
+   *  تُستبعد الأجسام المحاطة باليابسة (الموانئ والسواحل) والكبيرة جداً (جزر ومنشآت ثابتة) */
+  function detectShips(db, water, N, cellM, o) {
+    o = Object.assign({ k: 5, minDb: 10, seaShare: 0.6, win: 4, maxLen: 400, minSea: 200 }, o || {});
+    const sea = [];
+    for (let i = 0; i < db.length; i++) if (water[i] === 1 && !isNaN(db[i])) sea.push(db[i]);
+    if (sea.length < o.minSea) return { ships: [], sea: sea.length, reason: 'nosea' };
+    const s = Float32Array.from(sea).sort(), med = quant(s, 0.5);
+    const dev = Float32Array.from(s, v => Math.abs(v - med)).sort(), sig = 1.4826 * quant(dev, 0.5);
+    const thr = med + Math.max(o.minDb, o.k * sig), around = waterAround(water, N, o.win);
+    const { comps } = components(p => water[p] !== 255 && db[p] > thr && around[p] >= o.seaShare, N);
+    const ships = [];
+    for (const c of comps) {
+      const len = (Math.max(c.x1 - c.x0, c.y1 - c.y0) + 1) * cellM;
+      if (len > o.maxLen) continue;
+      let peak = -Infinity;
+      for (const q of c.px) if (db[q] > peak) peak = db[q];
+      ships.push({ x: c.cx, y: c.cy, n: c.n, len, peak, contrast: peak - med });
+    }
+    ships.sort((a, b) => b.peak - a.peak);
+    return { ships: ships.slice(0, 500), sea: sea.length, thr, seaDb: med, sigma: sig };
+  }
+  /** بقع داكنة على البحر قد تكون تسرّب نفط: أدكن من البحر حولها بـ dark dB على الأقل ومساحتها ≥ minHa */
+  function darkSpots(db, water, N, cellM, o) {
+    o = Object.assign({ dark: 6, minHa: 1, calm: -22, minSea: 200 }, o || {});
+    const sea = [];
+    for (let i = 0; i < db.length; i++) if (water[i] === 1 && !isNaN(db[i])) sea.push(db[i]);
+    if (sea.length < o.minSea) return { spots: [], labels: null, reason: 'nosea' };
+    const s = Float32Array.from(sea).sort(), med = quant(s, 0.5);
+    // البحر الهادئ جداً داكن كله، فلا تتميز فيه البقع
+    if (med < o.calm) return { spots: [], labels: null, seaDb: med, reason: 'calm' };
+    const thr = med - o.dark, minPx = Math.max(4, Math.round(o.minHa * 1e4 / (cellM * cellM)));
+    const { lab, comps } = components(p => water[p] === 1 && db[p] < thr, N);
+    const keep = new Set(), spots = [];
+    for (const c of comps) {
+      if (c.n < minPx) continue;
+      let sum = 0;
+      for (const q of c.px) sum += db[q];
+      spots.push({ id: c.id, x: c.cx, y: c.cy, n: c.n, ha: c.n * cellM * cellM / 1e4, contrast: med - sum / c.px.length });
+      keep.add(c.id);
+    }
+    const labels = new Uint8Array(N * N);
+    for (let i = 0; i < labels.length; i++) labels[i] = keep.has(lab[i]) ? 1 : 0;
+    spots.sort((a, b) => b.ha - a.ha);
+    return { spots, labels, seaDb: med, thr };
+  }
+  /** مواعيد المرور القادمة من سجل الالتقاطات: كل قمر يعيد تصوير المسار نفسه كل cycle يوماً بالضبط
+   *  (Sentinel-1: 12 يوماً، Sentinel-2: 10 أيام). acqs: [{t, plat, orbit}] */
+  function nextPasses(acqs, now, cycle, horizon) {
+    const day = 864e5, groups = new Map();
+    for (const a of acqs) {
+      if (!a || !Number.isFinite(a.t)) continue;
+      const ph = a.orbit != null ? 'o' + a.orbit : 'p' + (((Math.floor(a.t / day) % cycle) + cycle) % cycle), key = (a.plat || '?') + '|' + ph;
+      const g = groups.get(key);
+      if (!g || a.t > g.t) groups.set(key, a);
+    }
+    const out = [];
+    for (const a of groups.values()) {
+      // قمر لم يصوّر هذا المسار منذ أكثر من دورتين: توقف أو تغيّرت خطة تصويره، فلا نتوقع له شيئاً
+      if (now - a.t > (2 * cycle + 2) * day) continue;
+      for (let t = a.t + cycle * day; t <= now + horizon * day; t += cycle * day) if (t > now) out.push(Object.assign({}, a, { t, pred: true }));
+    }
+    out.sort((x, y) => x.t - y.t);
+    // التقاطان للقمر نفسه بفارق أقل من ساعتين = مرور واحد (مسار متداخل)
+    return out.filter((p, i) => !out.slice(0, i).some(q => q.plat === p.plat && Math.abs(q.t - p.t) < 2 * 3600e3));
+  }
+  const RAMP_GRAY = ramp([[0, 8, 8, 8], [1, 250, 250, 250]]);
+  addRamp('gray', RAMP_GRAY);
+  const CLS_SAR_VV = [
+    { max: -18, c: [30, 70, 150], label: 'ماء أو سطح أملس جداً' }, { max: -12, c: [150, 120, 80], label: 'تربة ملساء أو نبات قصير' },
+    { max: -6, c: [110, 160, 80], label: 'نبات أو تربة خشنة' }, { max: 0, c: [40, 120, 60], label: 'نبات كثيف أو مبانٍ متفرقة' },
+    { max: Infinity, c: [245, 235, 200], label: 'مبانٍ ومنشآت ومعادن' }];
+  const CLS_SAR_WATER = [{ max: 15, c: [196, 170, 120], label: 'يابسة' }, { max: 18, c: [120, 170, 210], label: 'سطح أملس أو مبلل' }, { max: Infinity, c: [30, 80, 170], label: 'ماء غالباً' }];
+  // تركيبات الرادار: كل قناة معادلة بالديسيبل بمدى ثابت، فتبقى الألوان قابلة للمقارنة بين التواريخ
+  const S1_COMBOS = [
+    { id: 'sar_fc', name: 'ألوان رادارية', ch: ['db(VV)', 'db(VH)', 'db(VV)-db(VH)'], rng: [[-20, 0], [-26, -6], [2, 14]], abbr: 'VV-VH-VV/VH',
+      what: 'الأحمر VV والأخضر VH والأزرق نسبتهما: النبات أخضر، والمباني بيضاء أو صفراء، والتربة العارية بنفسجية، والماء أسود.' },
+    { id: 'sar_dual', name: 'الاستقطابان', ch: ['db(VV)', 'db(VH)', 'db(VV)'], rng: [[-20, 0], [-26, -6], [-20, 0]], abbr: 'VV-VH-VV',
+      what: 'ما يرتد بقوة في الاستقطابين يظهر أبيض، وما يغلب فيه VH (النبات) يظهر أخضر.' }
+  ];
+  const S1_INDICES = [
+    { id: 'sar_vv', abbr: 'VV dB', g: 'sar', name: 'الارتداد VV', f: 'db(VV)', lo: -25, hi: 0, ramp: 'gray', kind: 'db', thr: 3, cls: CLS_SAR_VV,
+      what: 'شدة الارتداد بالاستقطاب العمودي: الماء الهادئ أسود، والمباني والمعادن بيضاء. أفضل قناة للماء والسفن.' },
+    { id: 'sar_vh', abbr: 'VH dB', g: 'sar', name: 'الارتداد VH', f: 'db(VH)', lo: -30, hi: -5, ramp: 'gray', kind: 'db', thr: 3,
+      what: 'الاستقطاب المتقاطع: يرتفع مع كثافة النبات وتشابك أغصانه، فيفيد في متابعة نمو المحاصيل والغابات.' },
+    { id: 'sar_ratio', abbr: 'VV/VH dB', g: 'sar', name: 'نسبة الاستقطابين', f: 'db(VV)-db(VH)', lo: 2, hi: 14, ramp: 'rainbow', kind: 'db', thr: 2,
+      what: 'تنخفض فوق النبات الكثيف وترتفع فوق التربة العارية والماء، فتميّز الحقول المزروعة من البور.' },
+    { id: 'sar_rvi', abbr: 'RVI', g: 'sar', name: 'مؤشر النبات الراداري', f: '4*VH/(VV+VH)', lo: 0, hi: 1, ramp: 'ndvi', kind: 'nd', thr: 0.1,
+      what: 'يقيس نمو النبات من الرادار، فيعمل تحت الغيوم وفي الشتاء: قرب الصفر تربة عارية، وفوق 0.5 نبات كثيف.' },
+    { id: 'sar_water', abbr: '−VV dB', g: 'sar', name: 'الماء بالرادار', f: '-db(VV)', lo: 8, hi: 26, ramp: 'water', kind: 'db', thr: 3, cls: CLS_SAR_WATER,
+      what: 'الماء يعكس موجات الرادار بعيداً كالمرآة فيبدو داكناً جداً. يعمل تحت الغيوم، فيفيد في الفيضانات والسدود.' }
+  ];
+
   const api = {
     s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
     jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
@@ -1841,7 +2108,8 @@
     layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop,
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
-    crc32, zipStore, unzip, buildKML, parseKML, xmlEsc
+    crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,
+    S1_ASIG, S1_COMBOS, S1_INDICES, toDb, parseNpy, s1Sigma0, leeFilter, otsu, waterMap, seaMaskVH, floodChange, components, detectShips, darkSpots, nextPasses
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NC = api;

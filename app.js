@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '1.7';
+  const VERSION = '1.8';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -192,6 +192,7 @@
   const measureLayer = L.layerGroup().addTo(map);
   const tempLayer = L.layerGroup().addTo(map);
   const fieldLayer = L.layerGroup().addTo(map);
+  const seaLayer = L.layerGroup().addTo(map);
 
   let saveViewT;
   map.on('moveend', () => {
@@ -839,6 +840,7 @@
       if (A.frame) map.removeLayer(A.frame);
       if (A.st && A.st.tl && A.st.tl.url) URL.revokeObjectURL(A.st.tl.url);
       fieldLayer.clearLayers();
+      seaLayer.clearLayers();
       if (A.inner) map.removeLayer(A.inner);
     }
     A = null;
@@ -1170,6 +1172,7 @@
   const ST_MONTHS = [[1, 'شهر'], [3, '3 أشهر'], [6, '6 أشهر'], [12, 'سنة'], [24, 'سنتان']];
   const ST_CLOUDS = [[10, '10%'], [20, '20%'], [40, '40%'], [70, '70%'], [100, 'الكل']];
   const ST_TOOLS = [['view', 'عرض'], ['cmp', 'مقارنة'], ['ts', 'سلسلة زمنية'], ['cls', 'تصنيف']];
+  const ST_TOOLS_S1 = [['view', 'عرض'], ['cmp', 'مقارنة'], ['ts', 'سلسلة زمنية'], ['water', 'الماء'], ['sea', 'البحر']];
   const ST_TS_COUNTS = [6, 12, 24];
   const ST_FX_EXAMPLES = ['(B8-B4)/(B8+B4)', '(B11-B12)/(B11+B12)', 'B4/B2', '(B8A-B11)/(B8A+B11)', 'sqrt(B4*B8)'];
   const CLASS_HINTS = {
@@ -1183,34 +1186,159 @@
   const bandKey = b => NC.S2_BANDS[b].key;
   const pctS = v => v > 0 && v < 0.005 ? 'أقل من 1%' : pct(v);
   const fmtV = x => !Number.isFinite(x) ? '—' : Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2);
-  const stErr = e => /fetch|network|load failed/i.test((e && e.message) || '') ? 'تعذّر الوصول إلى صور Sentinel-2. تحقق من الاتصال.' : (e && e.message) || 'خطأ غير متوقع';
+  const stErr = e => /fetch|network|load failed|abort/i.test((e && (e.message || e.name)) || '') ? (A && A.st && A.st.src === 's1' ? 'تعذّر الوصول إلى خادم صور الرادار (Planetary Computer). تحقق من الاتصال وأعد المحاولة.' : 'تعذّر الوصول إلى صور Sentinel-2. تحقق من الاتصال.') : (e && e.message) || 'خطأ غير متوقع';
   const mb = b => (b / 1e6 < 10 ? (b / 1e6).toFixed(1) : Math.round(b / 1e6)) + ' ميغابايت';
+
+  /* ---------- الرادار Sentinel-1 عبر Microsoft Planetary Computer: فهرس STAC، وخادم بيانات يُسقط الصور على مربعك ---------- */
+  const PC_STAC = 'https://planetarycomputer.microsoft.com/api/stac/v1/search';
+  const PC_DATA = 'https://planetarycomputer.microsoft.com/api/data/v1';
+  const S1_COLL = 'sentinel-1-grd';
+  const pcMsg = () => navigator.onLine === false
+    ? 'لا يوجد اتصال بالإنترنت. سيُعاد البحث تلقائياً عند عودة الاتصال.'
+    : 'تعذّر الاتصال بأرشيف الرادار (Microsoft Planetary Computer) بعد ثلاث محاولات. قد يكون الاتصال ضعيفاً أو أن VPN يحجب الخادم: جرّب Wi-Fi أو أوقف VPN، ثم اضغط «إعادة المحاولة».';
+  const satName = p => String(p || '').replace(/^sentinel-(\d)([a-d])?$/i, (m, n, c) => 'Sentinel-' + n + (c ? c.toUpperCase() : ''));
+  const timeText = d => new Date(d).toLocaleTimeString('ar-SY-u-nu-latn', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const dirText = d => d === 'ascending' ? 'صاعد' : d === 'descending' ? 'هابط' : '';
+  const orbitTag = s => dirText(s.dir) + (s.orbit != null ? ' ' + s.orbit : '');
+  /** رابط مقطع من صورة رادار على مربع بإحداثيات مركاتور (EPSG:3857)، فيتولى الخادم الإسقاط من نقاط الضبط */
+  function pcBboxUrl(f, box, w, h, fmt, q) {
+    const m = NC.boxMercator(box);
+    return PC_DATA + '/item/bbox/' + [m.x0, m.y1, m.x1, m.y0].map(v => v.toFixed(2)).join(',') + '/' + w + 'x' + h + '.' + fmt +
+      '?collection=' + S1_COLL + '&item=' + encodeURIComponent(f.id) + '&coord_crs=epsg:3857&dst_crs=epsg:3857' + (q || '');
+  }
+  /** يبحث في أرشيف Sentinel-1 (كل الصفحات) عن الإطارات فوق الحدود في الفترة */
+  async function s1Feats(bounds, fromIso, alive) {
+    const bbox = [bounds.w, bounds.s, bounds.e, bounds.n].map(v => v.toFixed(6)).join(','), ck = 's1|' + bbox + '|' + fromIso, hit = stSearchCache.get(ck);
+    if (hit && Date.now() - hit.t < 6e5) return hit.feats;
+    const base = PC_STAC + '?collections=' + S1_COLL + '&bbox=' + bbox + '&datetime=' + encodeURIComponent(fromIso + '/' + new Date().toISOString().slice(0, 19) + 'Z');
+    let feats = [];
+    for (const first of [base + '&limit=250&sortby=-datetime', base + '&limit=250']) {
+      let url = first, got = [], answered = false;
+      for (let page = 0; url && page < 8; page++) {
+        let r;
+        try { r = await fetchRetry(url); } catch (e) { throw new Error(pcMsg()); }
+        if (alive && !alive()) return null;
+        if (!r.ok) break;
+        answered = true;
+        const js = await r.json();
+        got = got.concat(js.features || []);
+        const nx = (js.links || []).find(l => l.rel === 'next');
+        url = nx && nx.href && (!nx.method || nx.method === 'GET') ? nx.href : null;
+      }
+      if (answered) { feats = got; break; }
+    }
+    feats = feats.filter(f => f.properties && f.properties.datetime && f.assets && f.assets.vv && /IW/i.test(f.properties['sar:instrument_mode'] || 'IW'));
+    if (feats.length) stSearchCache.set(ck, { t: Date.now(), feats });
+    return feats;
+  }
+  /** صور الرادار للمربع: الإطارات المتجاورة من المرور نفسه (اليوم والمسار والقمر) صورة واحدة */
+  async function s1Scenes(an, st, alive) {
+    const b = NC.squareBox(an.center, Math.max(an.side, 600), 17).bounds, from = new Date(Date.now() - st.months * 30.44 * 864e5);
+    const feats = await s1Feats(b, from.toISOString().slice(0, 10) + 'T00:00:00Z', alive);
+    if (!feats) return null;
+    const passes = new Map();
+    feats.forEach(f => { const p = f.properties, k = p.datetime.slice(0, 10) + '|' + (p['sat:relative_orbit'] ?? '') + '|' + (p.platform || ''); if (!passes.has(k)) passes.set(k, []); passes.get(k).push(f); });
+    // مصغّرات لأحدث 8 صور فقط: كل مصغّرة يُسقطها الخادم من الصورة الأصلية، فلا نثقل عليه ولا على الصورة الرئيسية
+    return [...passes.values()].map(fs => {
+      const f = fs.find(g => NC.pointInGeom(g.geometry, an.center.lng, an.center.lat)) || fs[0], p = f.properties;
+      return { sar: true, date: p.datetime.slice(0, 10), dt: p.datetime, f, more: fs.filter(g => g !== f), orbit: p['sat:relative_orbit'], dir: p['sat:orbit_state'],
+        plat: satName(p.platform), info: { platform: satName(p.platform) } };
+    }).sort((x, y) => y.dt.localeCompare(x.dt)).map((s, i) => Object.assign(s, { thumb: i < 8 ? pcBboxUrl(s.f, an.stBox, 96, 96, 'png', '&assets=vv&rescale=0,400&colormap_name=gray') : '' }));
+  }
+  /** يقرأ VV وVH لإطار واحد كمصفوفة npy على شبكة المربع؛ ما خارج الإطار صالح = 0 */
+  async function s1Fetch(f, box, N, counter) {
+    const assets = ['vv', 'vh'].filter(a => f.assets && f.assets[a]), cell = box.side / N, nn = N * N;
+    // عند التصغير يُحسب متوسط البكسلات (تخفيف للضجيج المرقّط)، وعند الدقة الكاملة استيفاء خطي
+    const url = pcBboxUrl(f, box, N, N, 'npy', assets.map(a => '&assets=' + a).join('') + (cell > 15 ? '&resampling=average&reproject=average' : '&reproject=bilinear'));
+    let r = await fetchRetry(url, 3, 60000);
+    if (r.status === 400 || r.status === 422) r = await fetchRetry(url.replace(/&(resampling|reproject)=[a-z]+/g, ''), 2, 60000);
+    if (r.status === 404 || r.status === 204) return { vv: new Float32Array(nn), vh: null, valid: new Uint8Array(nn) };
+    if (!r.ok) throw new Error('أعاد خادم الرادار الخطأ ' + r.status + '. أعد المحاولة بعد قليل.');
+    const buf = await r.arrayBuffer();
+    counter.bytes += buf.byteLength;
+    const a = NC.parseNpy(buf), sh = a.shape, C = sh.length === 3 ? sh[0] : 1;
+    if (sh[sh.length - 1] !== N || sh[sh.length - 2] !== N) throw new Error('أبعاد غير متوقعة من خادم الرادار');
+    const band = j => a.data.subarray(j * nn, (j + 1) * nn), m = C > assets.length ? band(C - 1) : null;
+    const vv = Float32Array.from(band(0)), vh = assets.length > 1 && C >= 2 ? Float32Array.from(band(1)) : null, valid = new Uint8Array(nn);
+    for (let i = 0; i < nn; i++) valid[i] = vv[i] > 0 && (!m || m[i] > 0) ? 1 : 0;
+    return { vv, vh, valid };
+  }
+  function stTouch(an, sc) {
+    an.st.lru = [sc, ...(an.st.lru || []).filter(x => x !== sc)];
+    an.st.lru.slice(4).forEach(x => { x.cache = null; });
+    an.st.lru = an.st.lru.slice(0, 4);
+  }
+  /** VV وVH (σ0 خطي) على شبكة المربع، مع ترشيح Lee للضجيج المرقّط إن كان مفعّلاً. raw: بلا ترشيح (للسفن) */
+  async function s1Bands(an, sc, box, N, counter, temp) {
+    const cache = temp ? new Map() : (sc.cache || (sc.cache = new Map())), key = [box.x0, box.y0, box.x1].map(v => v.toFixed(1)).join('|') + '|' + N;
+    let raw = cache.get(key);
+    if (!raw) {
+      for (const f of [sc.f, ...(sc.more || [])]) {
+        const g = await s1Fetch(f, box, N, counter);
+        if (!raw) raw = g;
+        else for (let i = 0; i < raw.valid.length; i++) if (!raw.valid[i] && g.valid[i]) { raw.vv[i] = g.vv[i]; if (raw.vh && g.vh) raw.vh[i] = g.vh[i]; raw.valid[i] = 1; }
+        if (raw.valid.indexOf(0) < 0) break;
+      }
+      cache.set(key, raw);
+    }
+    if (!temp) stTouch(an, sc);
+    const VV = NC.s1Sigma0(raw.vv, raw.valid), VH = raw.vh ? NC.s1Sigma0(raw.vh, raw.valid) : new Float32Array(N * N).fill(NaN);
+    // البكسلات المصغّرة بالمتوسط أقل ضجيجاً: عدد النظرات المكافئ يكبر مع مساحة الخلية
+    const enl = 4.4 * Math.max(1, Math.pow(box.side / N / 10, 2)), V = an.st.speckle !== false ? { VV: NC.leeFilter(VV, N, 5, enl), VH: NC.leeFilter(VH, N, 5, enl) } : { VV, VH };
+    const mask = new Uint8Array(N * N);
+    let nod = 0;
+    for (let i = 0; i < mask.length; i++) if (isNaN(V.VV[i])) { mask[i] = 2; nod++; }
+    return { V, raw: { VV, VH }, mask, cloudShare: 0, validShare: 1 - nod / mask.length };
+  }
+  const dbOf = a => Float32Array.from(a, v => isNaN(v) ? NaN : 10 * Math.log10(v));
+  // تركيب ألوان: قنوات Sentinel-2 ممدودة تلقائياً، أو معادلات الرادار بمدى ثابت بالديسيبل
+  function rgbLayer(v, R, N, fixed) {
+    if (!v.sar) return NC.layerRGB(R.V[v.bands[0]], R.V[v.bands[1]], R.V[v.bands[2]], R.mask, N, fixed);
+    const ch = v.ch.map(F => NC.evalFormula(F, R.V, R.mask)), g = j => [v.rng[j][0], v.rng[j][1] - v.rng[j][0]];
+    return NC.layerRGB(ch[0], ch[1], ch[2], R.mask, N, { r: g(0), g: g(1), b: g(2) });
+  }
 
   function viewById(id, formula) {
     const c = NC.S2_COMBOS.find(x => x.id === id);
     if (c) return { type: 'rgb', id: c.id, name: c.name, abbr: c.bands.join('-'), bands: c.bands, what: c.what };
     const ix = NC.S2_INDICES.find(x => x.id === id);
     if (ix) { const F = NC.compileFormula(ix.f); return { type: 'index', id: ix.id, name: ix.name, abbr: ix.abbr, F, bands: F.bands, f: ix.f, lo: ix.lo, hi: ix.hi, ramp: ix.ramp, kind: ix.kind, what: ix.what, cls: ix.cls }; }
-    if (id === 'formula' && formula) { const F = NC.compileFormula(formula); return { type: 'index', id: 'formula', name: 'معادلة خاصة', abbr: F.src, F, bands: F.bands, f: F.src, lo: null, hi: null, ramp: 'rainbow', kind: 'auto', what: 'نتيجة معادلتك محسوبة من الانعكاسية السطحية لكل بكسل.' }; }
+    const sc = NC.S1_COMBOS.find(x => x.id === id);
+    if (sc) return { type: 'rgb', sar: true, id: sc.id, name: sc.name, abbr: sc.abbr, bands: ['VV', 'VH'], ch: sc.ch.map(f => NC.compileFormula(f)), rng: sc.rng, what: sc.what };
+    const si = NC.S1_INDICES.find(x => x.id === id);
+    if (si) { const F = NC.compileFormula(si.f); return { type: 'index', sar: true, id: si.id, name: si.name, abbr: si.abbr, F, bands: F.bands, f: si.f, lo: si.lo, hi: si.hi, ramp: si.ramp, kind: si.kind, thr: si.thr, what: si.what, cls: si.cls }; }
+    if ((id === 'formula' || id === 'sformula') && formula) {
+      const F = NC.compileFormula(formula), nS = F.bands.filter(b => b === 'VV' || b === 'VH').length, sar = nS > 0;
+      if (sar && nS < F.bands.length) throw new Error('لا يمكن خلط قنوات Sentinel-2 وقنوات الرادار في معادلة واحدة');
+      return sar
+        ? { type: 'index', sar: true, id: 'sformula', name: 'معادلة رادار خاصة', abbr: F.src, F, bands: F.bands, f: F.src, lo: null, hi: null, ramp: 'rainbow', kind: 'diff', thr: /db\s*\(/i.test(F.src) ? 3 : 0.1,
+          what: 'نتيجة معادلتك محسوبة من معامل الارتداد الخطي σ0 لكل بكسل. استخدم db() للتحويل إلى ديسيبل.' }
+        : { type: 'index', id: 'formula', name: 'معادلة خاصة', abbr: F.src, F, bands: F.bands, f: F.src, lo: null, hi: null, ramp: 'rainbow', kind: 'auto', what: 'نتيجة معادلتك محسوبة من الانعكاسية السطحية لكل بكسل.' };
+    }
     return null;
   }
   function stView(st) {
-    try { const v = viewById(st.view, st.formula); if (v) return v; } catch (e) { /* معادلة محفوظة لم تعد صالحة */ }
-    st.view = 'natural';
-    return viewById('natural');
+    const sar = st.src === 's1';
+    try { const v = viewById(st.view, sar ? st.sformula : st.formula); if (v && !!v.sar === sar) return v; } catch (e) { /* معادلة محفوظة لم تعد صالحة */ }
+    st.view = sar ? 'sar_fc' : 'natural';
+    return viewById(st.view);
   }
-  // المقارنة بالفرق والسلسلة الزمنية تحتاجان قيمة رقمية: تركيب الألوان يُستبدل بـ NDVI
-  const stScalar = st => { const v = stView(st); return v.type === 'rgb' ? viewById('ndvi') : v; };
+  // المقارنة بالفرق والسلسلة الزمنية تحتاجان قيمة رقمية: تركيب الألوان يُستبدل بـ NDVI (أو VV للرادار)
+  const stScalar = st => { const v = stView(st); return v.type === 'rgb' ? viewById(v.sar ? 'sar_vv' : 'ndvi') : v; };
 
   function runStudio(center, side, opts) {
+    opts = opts || {};
     const id = runId, box = NC.squareBox(center, side, 17), b0 = box.bounds, rb = [[b0.s, b0.w], [b0.n, b0.e]];
+    const src = opts.src || (store.get('stSrc', 's2') === 's1' ? 's1' : 's2');
+    if (opts.src) store.set('stSrc', src);
     A = { id, mode: 'studio', center: { lat: center.lat, lng: center.lng }, side, layers: {}, status: { scenes: 'wait' }, err: {}, cur: 0,
       opacity: store.get('opacity', 0.85), imgBounds: rb, stBox: box, stGrids: new Map(),
-      st: { months: store.get('stMonths', 6), cloud: store.get('stCloud', 40), scenes: [], sel: 0, tool: 'view', view: store.get('stView', 'natural'),
-        formula: store.get('stFormula', ''), auto: !!store.get('stAuto', false), cmp: null, cmpMode: 'swipe', swipe: 50, tsCount: store.get('stTsN', 12), ts: null,
+      st: { src, months: store.get('stMonths', 6), cloud: store.get('stCloud', 40), scenes: [], sel: 0, tool: opts.tool || 'view',
+        view: opts.view || store.get(src === 's1' ? 'stSView' : 'stView', src === 's1' ? 'sar_fc' : 'natural'), speckle: store.get('stSpeckle', true) !== false,
+        formula: store.get('stFormula', ''), sformula: store.get('stSFormula', ''), auto: !!store.get('stAuto', false), cmp: null, cmpMode: opts.cmpMode || 'swipe', swipe: 50, tsCount: store.get('stTsN', 12), ts: null,
         k: 5, clsMode: 'kmeans', zMethod: 'q', zk: 5, busy: '', msg: '' } };
     stView(A.st);
-    if (opts && opts.field) { const f = opts.field; A.st.field = { pts: f.pts.map(p => ({ lat: p.lat, lng: p.lng })), area: f.area, id: f.id, name: f.name }; A.st.fmask = new Map(); }
+    if (opts.field) { const f = opts.field; A.st.field = { pts: f.pts.map(p => ({ lat: p.lat, lng: p.lng })), area: f.area, id: f.id, name: f.name }; A.st.fmask = new Map(); }
     A.frame = L.rectangle(rb, { color: '#f2d68e', weight: 2, fill: false, interactive: false }).addTo(map);
     if (A.st.field) stFieldShapes();
     A.inner = L.rectangle(rb, { color: '#ffffff', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
@@ -1220,46 +1348,53 @@
     stSearch();
   }
 
+  /** صور Sentinel-2 للمربع: كل يوم صورة، ومربعات اليوم نفسه تكمل بعضها */
+  async function s2Scenes(an, st, alive) {
+    const b = NC.squareBox(an.center, Math.max(an.side, 600), 17).bounds, now = new Date(), from = new Date(now.getTime() - st.months * 30.44 * 864e5);
+    const dt = from.toISOString().slice(0, 10) + 'T00:00:00Z/' + now.toISOString().slice(0, 19) + 'Z', bbox = [b.w, b.s, b.e, b.n].map(v => v.toFixed(6)).join(',');
+    const q = st.cloud < 100 ? '&query=' + encodeURIComponent(JSON.stringify({ 'eo:cloud_cover': { lte: st.cloud } })) : '';
+    const ck = bbox + '|' + st.months + '|' + st.cloud, hit = stSearchCache.get(ck);
+    let feats = hit && Date.now() - hit.t < 6e5 ? hit.feats : [];
+    if (!feats.length) outer: for (const coll of S2_COLLS) {
+      const base = STAC + '?collections=' + coll + '&bbox=' + bbox + '&datetime=' + encodeURIComponent(dt);
+      for (const first of [base + '&limit=100&sortby=-properties.datetime' + q, base + '&limit=100', base + '&limit=50']) {
+        let url = first, got = [], answered = false;
+        for (let page = 0; url && page < 6; page++) {
+          let r;
+          try { r = await fetchRetry(url); } catch (e) { throw new Error(netMsg()); }
+          if (!alive()) return null;
+          if (!r.ok) break;
+          answered = true;
+          const js = await r.json();
+          got = got.concat(js.features || []);
+          const nx = (js.links || []).find(l => l.rel === 'next');
+          url = nx && nx.href && (!nx.method || nx.method === 'GET') ? nx.href : null;
+        }
+        if (answered) { feats = got; if (feats.length) break outer; break; }
+      }
+    }
+    if (feats.length) stSearchCache.set(ck, { t: Date.now(), feats });
+    const byDate = new Map();
+    feats.filter(f => f.assets && f.assets.red && f.assets.scl && f.properties && f.properties.datetime && (f.properties['eo:cloud_cover'] ?? 0) <= st.cloud && Date.parse(f.properties.datetime) >= from.getTime() - 864e5)
+      .forEach(f => { const d = f.properties.datetime.slice(0, 10); if (!byDate.has(d)) byDate.set(d, []); byDate.get(d).push(f); });
+    return [...byDate.entries()].sort((x, y) => y[0].localeCompare(x[0])).map(([date, fs]) => {
+      const f = fs.find(g => NC.pointInGeom(g.geometry, an.center.lng, an.center.lat)) || fs[0], th = f.assets.thumbnail && f.assets.thumbnail.href;
+      // بقية مربعات اليوم نفسه تملأ ما يقع خارج المربع الأول (فسيفساء)
+      return { date, dt: f.properties.datetime, cc: f.properties['eo:cloud_cover'], f, info: itemInfo(f), more: fs.filter(g => g !== f).map(itemInfo).filter(i => i.utm), thumb: th ? s3https(th) : '' };
+    }).filter(s => s.info.utm);
+  }
+
   async function stSearch() {
     const an = A, st = an && an.st;
     if (!st) return;
     const tok = st.stok = (st.stok || 0) + 1, alive = () => A === an && st.stok === tok;
-    an.status.scenes = 'wait'; st.scenes = []; st.layer = st.cmpRes = st.cls = st.ts = null; st.cmp = null; st.busy = st.msg = '';
-    stOverlays(null);
+    an.status.scenes = 'wait'; st.scenes = []; st.layer = st.cmpRes = st.cls = st.ts = st.water = st.sea = null; st.cmp = st.wbefore = null; st.busy = st.msg = '';
+    stOverlays(null); seaLayer.clearLayers();
     renderAnalysisPanel();
     try {
-      const b = NC.squareBox(an.center, Math.max(an.side, 600), 17).bounds, now = new Date(), from = new Date(now.getTime() - st.months * 30.44 * 864e5);
-      const dt = from.toISOString().slice(0, 10) + 'T00:00:00Z/' + now.toISOString().slice(0, 19) + 'Z', bbox = [b.w, b.s, b.e, b.n].map(v => v.toFixed(6)).join(',');
-      const q = st.cloud < 100 ? '&query=' + encodeURIComponent(JSON.stringify({ 'eo:cloud_cover': { lte: st.cloud } })) : '';
-      const ck = bbox + '|' + st.months + '|' + st.cloud, hit = stSearchCache.get(ck);
-      let feats = hit && Date.now() - hit.t < 6e5 ? hit.feats : [];
-      if (!feats.length) outer: for (const coll of S2_COLLS) {
-        const base = STAC + '?collections=' + coll + '&bbox=' + bbox + '&datetime=' + encodeURIComponent(dt);
-        for (const first of [base + '&limit=100&sortby=-properties.datetime' + q, base + '&limit=100', base + '&limit=50']) {
-          let url = first, got = [], answered = false;
-          for (let page = 0; url && page < 6; page++) {
-            let r;
-            try { r = await fetchRetry(url); } catch (e) { throw new Error(netMsg()); }
-            if (!alive()) return;
-            if (!r.ok) break;
-            answered = true;
-            const js = await r.json();
-            got = got.concat(js.features || []);
-            const nx = (js.links || []).find(l => l.rel === 'next');
-            url = nx && nx.href && (!nx.method || nx.method === 'GET') ? nx.href : null;
-          }
-          if (answered) { feats = got; if (feats.length) break outer; break; }
-        }
-      }
-      if (feats.length) stSearchCache.set(ck, { t: Date.now(), feats });
-      const byDate = new Map();
-      feats.filter(f => f.assets && f.assets.red && f.assets.scl && f.properties && f.properties.datetime && (f.properties['eo:cloud_cover'] ?? 0) <= st.cloud && Date.parse(f.properties.datetime) >= from.getTime() - 864e5)
-        .forEach(f => { const d = f.properties.datetime.slice(0, 10); if (!byDate.has(d)) byDate.set(d, []); byDate.get(d).push(f); });
-      st.scenes = [...byDate.entries()].sort((x, y) => y[0].localeCompare(x[0])).map(([date, fs]) => {
-        const f = fs.find(g => NC.pointInGeom(g.geometry, an.center.lng, an.center.lat)) || fs[0], th = f.assets.thumbnail && f.assets.thumbnail.href;
-        // بقية مربعات اليوم نفسه تملأ ما يقع خارج المربع الأول (فسيفساء)
-        return { date, dt: f.properties.datetime, cc: f.properties['eo:cloud_cover'], f, info: itemInfo(f), more: fs.filter(g => g !== f).map(itemInfo).filter(i => i.utm), thumb: th ? s3https(th) : '' };
-      }).filter(s => s.info.utm);
+      const scenes = st.src === 's1' ? await s1Scenes(an, st, alive) : await s2Scenes(an, st, alive);
+      if (!alive() || !scenes) return;
+      st.scenes = scenes;
       an.status.scenes = 'ok';
     } catch (e) {
       if (!alive()) return;
@@ -1273,6 +1408,7 @@
 
   /** يقرأ القنوات اللازمة لصورة على شبكة المربع، ويكمل الفراغات من مربعات اليوم نفسه، ويحفظها لإعادة الاستخدام */
   async function stBands(an, sc, bands, box, N, counter, temp) {
+    if (sc.sar) return s1Bands(an, sc, box, N, counter, temp);
     const cell = box.side / N, infos = [sc.info, ...(sc.more || [])];
     const cache = temp ? new Map() : (sc.cache || (sc.cache = new Map()));
     let V = null, scl = null;
@@ -1299,11 +1435,7 @@
       else for (let i = 0; i < scl.length; i++) if (!scl[i] && s[i]) { scl[i] = s[i]; for (const b of bands) if (part[b]) V[b][i] = part[b][i]; }
       if (scl.indexOf(0) < 0) break;
     }
-    if (!temp) {
-      an.st.lru = [sc, ...(an.st.lru || []).filter(x => x !== sc)];
-      an.st.lru.slice(4).forEach(x => { x.cache = null; });
-      an.st.lru = an.st.lru.slice(0, 4);
-    }
+    if (!temp) stTouch(an, sc);
     return Object.assign({ V }, NC.maskFrom(scl, Object.values(V)));
   }
 
@@ -1330,14 +1462,14 @@
     if (!sc) return;
     const tok = st.rtok = (st.rtok || 0) + 1, alive = () => A === an && st.rtok === tok;
     const v = stView(st);
-    st.busy = 'جارٍ قراءة القنوات ' + v.bands.join(' و') + ' من صورة ' + fmtDate(sc.dt) + '…'; st.msg = '';
+    st.busy = sc.sar ? 'جارٍ قراءة صورة الرادار (VV وVH) بتاريخ ' + fmtDate(sc.dt) + '…' : 'جارٍ قراءة القنوات ' + v.bands.join(' و') + ' من صورة ' + fmtDate(sc.dt) + '…'; st.msg = '';
     renderAnalysisPanel();
     try {
       const N = stN(an.side), counter = { bytes: 0 };
       const R = await stBands(an, sc, v.bands, an.stBox, N, counter);
       if (!alive()) return;
       let ly, values = null;
-      if (v.type === 'rgb') ly = NC.layerRGB(R.V[v.bands[0]], R.V[v.bands[1]], R.V[v.bands[2]], R.mask, N);
+      if (v.type === 'rgb') ly = rgbLayer(v, R, N);
       else { values = NC.evalFormula(v.F, R.V, R.mask); ly = NC.layerScalar(values, R.mask, N, { lo: v.lo, hi: v.hi, ramp: v.ramp, auto: st.auto }); }
       const fm = stFMask(an.stBox, N);
       dimOutside(ly.data, fm);
@@ -1349,6 +1481,8 @@
       }
       st.busy = '';
       if (st.tool === 'cmp' && st.cmp != null) return stCompare();
+      if (st.tool === 'water' && sc.sar) return stWater();
+      if (st.tool === 'sea' && sc.sar) return stSea();
       if (st.tool === 'cls' && st.cls && st.cls.sc === sc) stOverlays(st.cls.canvas);
       else stOverlays(st.layer.canvas);
     } catch (e) {
@@ -1371,7 +1505,7 @@
       if (!alive()) return;
       if (st.cmpMode === 'swipe') {
         let la, lb;
-        if (v.type === 'rgb') { const rgb = R => NC.layerRGB(R.V[v.bands[0]], R.V[v.bands[1]], R.V[v.bands[2]], R.mask, N); la = rgb(RA); lb = rgb(RB); }
+        if (v.type === 'rgb') { la = rgbLayer(v, RA, N); lb = rgbLayer(v, RB, N); }
         else {
           la = NC.layerScalar(NC.evalFormula(v.F, RA.V, RA.mask), RA.mask, N, { lo: v.lo, hi: v.hi, ramp: v.ramp, auto: st.auto });
           lb = NC.layerScalar(NC.evalFormula(v.F, RB.V, RB.mask), RB.mask, N, { lo: la.stats.lo, hi: la.stats.hi, ramp: v.ramp });
@@ -1383,7 +1517,7 @@
         const vo = NC.evalFormula(v.F, o[1].V, o[1].mask), vn = NC.evalFormula(v.F, n[1].V, n[1].mask);
         let kind = v.kind;
         if (kind === 'auto') { const s = NC.summarize(vo); kind = s.n && s.p2 >= -1.01 && s.p98 <= 1.01 ? 'nd' : 'ratio'; }
-        const ch = NC.changeLayer(vo, vn, o[1].mask, n[1].mask, N, kind, 0.1), fm = stFMask(an.stBox, N);
+        const ch = NC.changeLayer(vo, vn, o[1].mask, n[1].mask, N, kind, v.thr || 0.1), fm = stFMask(an.stBox, N);
         let fstat = null;
         if (fm) {
           let lossF = 0, gainF = 0, nF = 0;
@@ -1417,7 +1551,8 @@
     const an = A, st = an && an.st;
     if (!st || !st.scenes.length) return;
     if (st.ts && st.ts.running) { st.ttok = (st.ttok || 0) + 1; st.ts.running = false; st.ts.stopped = true; return renderAnalysisPanel(); }
-    const v = stScalar(st), picks = stPickEven([...st.scenes].sort((a, b) => a.dt.localeCompare(b.dt)), st.tsCount);
+    const sc0 = st.scenes[st.sel], pool = sc0 && sc0.sar ? st.scenes.filter(x => x.orbit === sc0.orbit) : st.scenes;
+    const v = stScalar(st), picks = stPickEven([...pool].sort((a, b) => a.dt.localeCompare(b.dt)), st.tsCount);
     const tok = st.ttok = (st.ttok || 0) + 1, alive = () => A === an && st.ttok === tok;
     st.ts = { v, pts: [], total: picks.length, running: true, bytes: 0, areaSide: Math.min(an.side, 1000), field: !!st.field };
     renderAnalysisPanel();
@@ -1495,10 +1630,10 @@
     } else s += '<polyline points="' + line('center') + '" fill="none" stroke="#cfe3d6" stroke-width="1.5" stroke-dasharray="4 3" pointer-events="none"/>';
     s += '<polyline points="' + line('mean') + '" fill="none" stroke="#f2d68e" stroke-width="2.2" pointer-events="none"/>';
     for (const p of ts.pts) if (!Number.isFinite(p.mean) && !Number.isFinite(p.center))
-      s += '<circle data-act="tsPick" data-d="' + p.date + '" cx="' + X(p.dt).toFixed(1) + '" cy="' + (H - b) + '" r="5" fill="none" stroke="#9fb0a5" stroke-width="1.5" stroke-dasharray="2 2" pointer-events="all" style="cursor:pointer"/>';
+      s += '<circle data-act="tsPick" data-d="' + p.dt + '" cx="' + X(p.dt).toFixed(1) + '" cy="' + (H - b) + '" r="5" fill="none" stroke="#9fb0a5" stroke-width="1.5" stroke-dasharray="2 2" pointer-events="all" style="cursor:pointer"/>';
     for (const p of pts) {
-      const v = Number.isFinite(p.mean) ? p.mean : p.center, on = A.st.scenes[A.st.sel] && A.st.scenes[A.st.sel].date === p.date;
-      s += '<circle data-act="tsPick" data-d="' + p.date + '" cx="' + X(p.dt).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="' + (on ? 7 : 5.5) + '" fill="' + (good(p) ? '#f2d68e' : 'none') + '" stroke="' + (good(p) ? '#1d1606' : '#9fb0a5') + '" stroke-width="' + (on ? 2.5 : 1.5) + '" pointer-events="all" style="cursor:pointer"/>';
+      const v = Number.isFinite(p.mean) ? p.mean : p.center, on = A.st.scenes[A.st.sel] && A.st.scenes[A.st.sel].dt === p.dt;
+      s += '<circle data-act="tsPick" data-d="' + p.dt + '" cx="' + X(p.dt).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="' + (on ? 7 : 5.5) + '" fill="' + (good(p) ? '#f2d68e' : 'none') + '" stroke="' + (good(p) ? '#1d1606' : '#9fb0a5') + '" stroke-width="' + (on ? 2.5 : 1.5) + '" pointer-events="all" style="cursor:pointer"/>';
     }
     return s + '</svg>';
   }
@@ -1617,7 +1752,8 @@
     if (!st || !st.scenes.length) return;
     if (st.tl && st.tl.running) { st.ltok = (st.ltok || 0) + 1; st.tl.running = false; st.tl.stopped = true; return renderAnalysisPanel(); }
     const v = stView(st), tok = st.ltok = (st.ltok || 0) + 1, alive = () => A === an && st.ltok === tok;
-    const sorted = [...st.scenes].sort((a, b) => a.dt.localeCompare(b.dt)), picks = stPickEven(sorted, st.tsCount);
+    const sc0 = st.scenes[st.sel], pool = sc0 && sc0.sar ? st.scenes.filter(x => x.orbit === sc0.orbit) : st.scenes;
+    const sorted = [...pool].sort((a, b) => a.dt.localeCompare(b.dt)), picks = stPickEven(sorted, st.tsCount);
     const box = st.field ? NC.fieldBox(st.field.pts, 17) : an.stBox, N = Math.max(32, Math.min(256, Math.round(box.side / 10)));
     const fm = st.field ? stFMask(box, N) : null, out = Math.min(360, Math.max(240, N));
     if (st.tl && st.tl.url) URL.revokeObjectURL(st.tl.url);
@@ -1629,13 +1765,15 @@
     let fixed = null, lo = v.lo, hi = v.hi;
     for (const sc of picks) {
       try {
-        const R0 = await stBands(an, sc, [], box, N, counter, true);
+        // للصور البصرية يُقرأ قناع الغيوم أولاً (رخيص) قبل القنوات؛ صورة الرادار تُقرأ مرة واحدة
+        const R0 = sc.sar ? null : await stBands(an, sc, [], box, N, counter, true);
         if (!alive()) return;
-        if (R0.validShare * (1 - R0.cloudShare) < 0.6) { st.tl.skipped++; st.tl.done++; renderAnalysisPanel(); continue; }
+        if (R0 && R0.validShare * (1 - R0.cloudShare) < 0.6) { st.tl.skipped++; st.tl.done++; renderAnalysisPanel(); continue; }
         const R = await stBands(an, sc, v.bands, box, N, counter, true);
         if (!alive()) return;
+        if (sc.sar && R.validShare < 0.6) { st.tl.skipped++; st.tl.done++; renderAnalysisPanel(); continue; }
         let ly;
-        if (v.type === 'rgb') { ly = NC.layerRGB(R.V[v.bands[0]], R.V[v.bands[1]], R.V[v.bands[2]], R.mask, N, fixed); fixed = fixed || ly.stats; }
+        if (v.type === 'rgb') { ly = rgbLayer(v, R, N, fixed); fixed = fixed || ly.stats; }
         else {
           ly = NC.layerScalar(NC.evalFormula(v.F, R.V, R.mask), R.mask, N, { lo, hi, ramp: v.ramp, auto: lo == null });
           lo = ly.stats.lo; hi = ly.stats.hi;
@@ -1675,6 +1813,8 @@
     if (!st) return null;
     if (st.tool === 'cmp' && st.cmpRes) return st.cmpRes.mode === 'diff' ? st.cmpRes.canvas : st.cmpRes.ca;
     if (st.tool === 'cls' && st.cls && st.cls.sc === sc) return st.cls.canvas;
+    if (st.tool === 'water' && st.water && st.water.sc === sc) return st.water.canvas;
+    if (st.tool === 'sea' && st.sea && st.sea.sc === sc) return st.sea.canvas;
     return st.layer ? st.layer.canvas : null;
   }
   async function open3D() {
@@ -1943,10 +2083,13 @@
     let y = 76;
     rtl('المهندس نرسيس · استوديو الأقمار', y, 40, '#f2d68e', true);
     let view = stView(st).name + ' (' + stView(st).abbr + ')';
+    if (sc.sar) view = 'رادار · ' + view;
     if (st.tool === 'cmp' && st.cmpRes) view = st.cmpRes.mode === 'diff' ? 'تغيّر ' + st.cmpRes.v.abbr + ' من ' + fmtDate(st.cmpRes.older.dt, true) + ' إلى ' + fmtDate(st.cmpRes.newer.dt, true) : 'مقارنة ' + st.cmpRes.v.name;
     if (st.tool === 'cls' && st.cls && st.cls.sc === sc) view = st.cls.mode === 'zones' ? 'مناطق ' + st.cls.v.abbr : 'تصنيف طيفي ' + st.cls.k + ' فئات';
+    if (st.tool === 'water' && st.water && st.water.sc === sc) view = st.water.mode === 'flood' ? 'الفيضان من ' + fmtDate(st.water.older.dt, true) + ' إلى ' + fmtDate(st.water.newer.dt, true) : 'الماء بالرادار';
+    if (st.tool === 'sea' && st.sea && st.sea.sc === sc) view = 'السفن والبقع الداكنة';
     y += 52; rtl(view, y, 30, '#ffffff', true);
-    y += 44; rtl('صورة Sentinel-2 بتاريخ ' + fmtDate(sc.dt) + ' · مربع ' + sideLabel(an.side), y, 24, '#cfe3d6');
+    y += 44; rtl((sc.sar ? 'صورة رادار Sentinel-1 بتاريخ ' + fmtDate(sc.dt) + ' الساعة ' + timeText(sc.dt) : 'صورة Sentinel-2 بتاريخ ' + fmtDate(sc.dt)) + ' · مربع ' + sideLabel(an.side), y, 24, '#cfe3d6');
     // سطر الحقل (يمين) والإحداثيات وتاريخ التقرير (يسار)، وكلٌّ في سطر مستقل إن لم يتسعا معاً
     const meta = llText(an.center, 5) + '  ·  ' + new Date().toISOString().slice(0, 10);
     const fl = st.field ? (st.field.name ? '«' + st.field.name + '» · ' : 'الحقل · ') + fieldArea(st.field.area) : '';
@@ -1989,6 +2132,12 @@
         rtl(c.label + ' — ' + pctS(c.share) + ' (' + areaText(c.ha * 1e4) + ')', y, 24, '#f4f0e4', false, W - M0 - 40);
         y += 38;
       });
+    } else if (st.tool === 'water' && st.water && st.water.sc === sc) {
+      const WR = st.water, rows = WR.mode === 'flood' ? [[1, 'ماء دائم'], [2, 'أرض غمرها الماء'], [3, 'ماء انحسر']] : [[1, 'ماء']];
+      rows.forEach(([k, l]) => { x.fillStyle = 'rgb(' + WATER_COLORS[k].join(',') + ')'; x.fillRect(W - M0 - 26, y - 22, 26, 26); rtl(l + ' — ' + areaText(WR.counts[k] * WR.cellM2), y, 24, '#f4f0e4', false, W - M0 - 40); y += 38; });
+    } else if (st.tool === 'sea' && st.sea && st.sea.sc === sc) {
+      const S = st.sea;
+      rtl(S.reason === 'nosea' ? 'لا يوجد بحر كافٍ في المربع' : 'سفن محتملة ' + S.ships.length + ' · بقع داكنة ' + S.spots.length, y, 26, '#f4f0e4', true); y += 44;
     } else if (L1 && L1.v.type === 'index') {
       const rp = NC.RAMPS[L1.v.ramp] || NC.RAMP_RAINBOW, g = x.createLinearGradient(mx, 0, mx + S, 0);
       for (let i = 0; i <= 10; i++) g.addColorStop(i / 10, 'rgb(' + rp(i / 10).join(',') + ')');
@@ -2023,11 +2172,198 @@
     }
     y += 26;
     x.fillStyle = 'rgba(255,255,255,.12)'; x.fillRect(M0, y - 28, S, 1);
-    rtl('يحتوي بيانات Copernicus Sentinel معدّلة · صورة الأساس Esri' + (st.ts && st.ts.wx ? ' · الطقس Open-Meteo بترخيص CC BY 4.0' : ''), y, 19, '#8fa398');
+    rtl('يحتوي بيانات Copernicus Sentinel معدّلة' + (sc.sar ? ' عبر Microsoft Planetary Computer' : '') + ' · صورة الأساس Esri' + (st.ts && st.ts.wx ? ' · الطقس Open-Meteo بترخيص CC BY 4.0' : ''), y, 19, '#8fa398');
     const H = Math.min(cv.height, y + 30), out = document.createElement('canvas');
     out.width = W; out.height = H;
     out.getContext('2d').drawImage(cv, 0, 0);
     out.toBlob(b => b && saveFile(b, 'narsis-report-' + stamp() + '.png'), 'image/png');
+  }
+
+  /* ---------- الماء والفيضان بالرادار: الماء الهادئ أملس يعكس الموجات بعيداً فيبدو داكناً في VV ---------- */
+  const WATER_COLORS = [null, [36, 96, 200], [235, 70, 40], [240, 200, 60]];
+  const pxToLL = (box, N, x, y) => NC.unproject(box.x0 + (x + 0.5) / N * (box.x1 - box.x0), box.y0 + (y + 0.5) / N * (box.y1 - box.y0), box.z);
+  async function stWater() {
+    const an = A, st = an && an.st, sc = st && st.scenes[st.sel];
+    if (!sc || !sc.sar) return;
+    const before = st.wbefore != null && st.wbefore !== st.sel ? st.scenes[st.wbefore] : null;
+    if (st.water && st.water.sc === sc && st.water.before === before && st.water.sp === st.speckle) { stOverlays(st.water.canvas); return renderAnalysisPanel(); }
+    const tok = st.rtok = (st.rtok || 0) + 1, alive = () => A === an && st.rtok === tok;
+    st.busy = before ? 'جارٍ رسم خريطة الماء في ' + fmtDate(before.dt, true) + ' و' + fmtDate(sc.dt, true) + ' ومقارنتهما…' : 'جارٍ تحديد الماء في صورة ' + fmtDate(sc.dt, true) + '…';
+    st.msg = ''; st.water = null;
+    renderAnalysisPanel();
+    try {
+      const N = stN(an.side), counter = { bytes: 0 };
+      const RA = await stBands(an, sc, ['VV'], an.stBox, N, counter);
+      if (!alive()) return;
+      const RB = before ? await stBands(an, before, ['VV'], an.stBox, N, counter) : null;
+      if (!alive()) return;
+      await tick();
+      const dA = dbOf(RA.V.VV), dB = RB ? dbOf(RB.V.VV) : null;
+      let wA = NC.waterMap(dA, N), wB = dB ? NC.waterMap(dB, N) : null, res;
+      if (wB) {
+        // عتبة واحدة للتاريخين حتى لا يأتي «التغيّر» من اختلاف العتبة: من الصورة الأوضح انفصالاً بين الماء واليابسة
+        const best = [wA, wB].filter(w => w.method === 'otsu').sort((p, q) => q.sep - p.sep)[0];
+        const thr = best ? best.thr : -18;
+        wA = NC.waterMap(dA, N, { force: thr }); wB = NC.waterMap(dB, N, { force: thr });
+        const [older, newer, so, sn] = before.dt < sc.dt ? [wB, wA, before, sc] : [wA, wB, sc, before], fc = NC.floodChange(older.mask, newer.mask, N);
+        res = { mode: 'flood', older: so, newer: sn, labels: fc.labels, counts: fc.counts, valid: fc.valid, thr, method: best ? 'otsu' : 'fixed' };
+      } else res = { mode: 'water', labels: wA.mask, counts: [wA.valid - wA.water, wA.water], valid: wA.valid, thr: wA.thr, method: wA.method };
+      const fm = stFMask(an.stBox, N), out = new Uint8ClampedArray(N * N * 4);
+      let fc = null;
+      if (fm) fc = [0, 0, 0, 0];
+      for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+        const l = res.labels[p];
+        if (l === 255) continue;
+        if (fm && fm[p]) fc[l]++;
+        const c = WATER_COLORS[res.mode === 'water' ? (l ? 1 : 0) : l];
+        if (c) { out[i] = c[0]; out[i + 1] = c[1]; out[i + 2] = c[2]; out[i + 3] = 235; }
+      }
+      dimOutside(out, fm);
+      Object.assign(res, { sc, before, sp: st.speckle, N, cellM2: Math.pow(an.side / N, 2), field: fc, canvas: rgbaCanvas({ w: N, h: N, data: out }), bytes: counter.bytes,
+        orbitDiff: before && before.orbit !== sc.orbit });
+      st.water = res; st.busy = '';
+      stOverlays(res.canvas);
+    } catch (e) {
+      if (!alive()) return;
+      st.busy = ''; st.msg = stErr(e);
+    }
+    if (alive()) renderAnalysisPanel();
+  }
+
+  /* ---------- البحر: السفن (نقاط ساطعة) والبقع الداكنة (تسرّب نفط محتمل) ---------- */
+  function seaMarkers(sea) {
+    seaLayer.clearLayers();
+    if (!sea) return;
+    sea.ships.forEach((s, j) => { s.mk = L.circleMarker([s.ll.lat, s.ll.lng], { radius: 9, color: '#ffd84a', weight: 2.5, fill: false }).bindPopup('سفينة محتملة ' + (j + 1) + '<br>طول تقريبي ' + Math.round(s.len) + ' م · أسطع من البحر بـ ' + Math.round(s.contrast) + ' dB').addTo(seaLayer); });
+    sea.spots.forEach((s, j) => { s.mk = L.circleMarker([s.ll.lat, s.ll.lng], { radius: 6, color: '#e628c8', weight: 2, fill: false }).bindPopup('بقعة داكنة ' + (j + 1) + '<br>' + areaText(s.ha * 1e4) + ' · أدكن من البحر بـ ' + s.contrast.toFixed(1) + ' dB').addTo(seaLayer); });
+  }
+  async function stSea() {
+    const an = A, st = an && an.st, sc = st && st.scenes[st.sel];
+    if (!sc || !sc.sar) return;
+    if (st.sea && st.sea.sc === sc && st.sea.sp === st.speckle) { stOverlays(st.sea.canvas); seaMarkers(st.sea); return renderAnalysisPanel(); }
+    const tok = st.rtok = (st.rtok || 0) + 1, alive = () => A === an && st.rtok === tok;
+    st.busy = 'جارٍ البحث عن السفن والبقع الداكنة في صورة ' + fmtDate(sc.dt, true) + '…'; st.msg = ''; st.sea = null;
+    seaLayer.clearLayers();
+    renderAnalysisPanel();
+    try {
+      const N = stN(an.side), counter = { bytes: 0 }, cell = an.side / N;
+      const R = await stBands(an, sc, ['VV', 'VH'], an.stBox, N, counter);
+      if (!alive()) return;
+      // البحر = ما تحت مستوى سطح البحر في نموذج الارتفاع (الرياح تخشّن البحر فلا يكفي أنه داكن)، وإلا من VH
+      let sea = null, seaSrc = 'dem';
+      try {
+        const D = st.dem && st.dem.side === an.side ? st.dem : (st.dem = Object.assign(await loadDEM(an.center, an.side), { side: an.side }));
+        if (!alive()) return;
+        sea = new Uint8Array(N * N);
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+          const p = y * N + x, e = D.E[Math.min(D.N - 1, Math.floor((y + 0.5) * D.N / N)) * D.N + Math.min(D.N - 1, Math.floor((x + 0.5) * D.N / N))];
+          sea[p] = R.mask[p] === 2 ? 255 : e < 0 ? 1 : 0;
+        }
+      } catch (e) { sea = null; }
+      if (!sea) { sea = NC.seaMaskVH(dbOf(R.V.VH), N).mask; seaSrc = 'vh'; }
+      await tick();
+      const det = NC.detectShips(dbOf(R.raw.VV), sea, N, cell), dk = NC.darkSpots(dbOf(R.V.VV), sea, N, cell);
+      const vv = viewById('sar_vv'), ly = NC.layerScalar(NC.evalFormula(vv.F, R.V, R.mask), R.mask, N, { lo: vv.lo, hi: vv.hi, ramp: 'gray' });
+      if (dk.labels) for (let p = 0; p < N * N; p++) if (dk.labels[p]) { const i = p * 4; ly.data[i] = 230; ly.data[i + 1] = 40; ly.data[i + 2] = 200; ly.data[i + 3] = 255; }
+      const cv = rgbaCanvas(ly), x = cv.getContext('2d');
+      x.strokeStyle = '#ffd84a'; x.lineWidth = Math.max(1.2, N / 220);
+      for (const s of det.ships) { x.beginPath(); x.arc(s.x + 0.5, s.y + 0.5, Math.max(3, N / 70), 0, 2 * Math.PI); x.stroke(); }
+      let seaN = 0;
+      for (let p = 0; p < sea.length; p++) if (sea[p] === 1) seaN++;
+      st.sea = { sc, sp: st.speckle, seaSrc, seaHa: seaN * cell * cell / 1e4, seaDb: det.seaDb, reason: det.reason || null, calm: dk.reason === 'calm', canvas: cv, bytes: counter.bytes,
+        ships: det.ships.map(s => Object.assign(s, { ll: pxToLL(an.stBox, N, s.x, s.y) })), spots: dk.spots.map(s => Object.assign(s, { ll: pxToLL(an.stBox, N, s.x, s.y) })) };
+      st.busy = '';
+      seaMarkers(st.sea);
+      stOverlays(cv);
+    } catch (e) {
+      if (!alive()) return;
+      st.busy = ''; st.msg = stErr(e);
+    }
+    if (alive()) renderAnalysisPanel();
+  }
+  function stSeaCSV() {
+    const sea = A && A.st && A.st.sea;
+    if (!sea || !sea.ships.length) return;
+    const rows = ['type,lat,lng,length_m,peak_db,contrast_db,area_ha'].concat(
+      sea.ships.map(s => ['ship', s.ll.lat.toFixed(6), s.ll.lng.toFixed(6), Math.round(s.len), s.peak.toFixed(1), s.contrast.toFixed(1), ''].join(',')),
+      sea.spots.map(s => ['dark_spot', s.ll.lat.toFixed(6), s.ll.lng.toFixed(6), '', '', s.contrast.toFixed(1), s.ha.toFixed(2)].join(',')));
+    saveFile(new Blob(['﻿' + rows.join('\n')], { type: 'text/csv' }), 'narsis-sea-' + sea.sc.date + '.csv');
+  }
+
+  /* ---------- مصدر الصور: بصري (Sentinel-2) أو رادار (Sentinel-1) ---------- */
+  function stSetSrc(s) {
+    const st = A && A.st;
+    if (!st || st.src === s) return;
+    store.set(st.src === 's1' ? 'stSView' : 'stView', st.view);
+    st.src = s; store.set('stSrc', s);
+    st.view = store.get(s === 's1' ? 'stSView' : 'stView', s === 's1' ? 'sar_fc' : 'natural');
+    if (!(s === 's1' ? ST_TOOLS_S1 : ST_TOOLS).some(t => t[0] === st.tool)) st.tool = 'view';
+    st.cmp = st.wbefore = null; st.cmpRes = st.cls = st.ts = st.water = st.sea = null;
+    if (st.tl && st.tl.url) URL.revokeObjectURL(st.tl.url);
+    st.tl = null;
+    stView(st);
+    stSearch();
+  }
+
+  /* ---------- مواعيد الصور القادمة: كل قمر يعيد تصوير المسار نفسه بدورة ثابتة (12 يوماً للرادار، 10 للبصري) ---------- */
+  async function openNextPasses() {
+    const c = A ? A.center : { lat: map.getCenter().lat, lng: map.getCenter().lng }, tok = (openNextPasses.tok = (openNextPasses.tok || 0) + 1);
+    openSheet(sheetHead('مواعيد الصور القادمة') + '<div class="prog"><div class="spin"></div>جارٍ قراءة سجل مرور الأقمار فوق ' + llText(c, 3) + '…</div>');
+    const b = NC.squareBox(c, 1000, 17).bounds, from = new Date(Date.now() - 40 * 864e5).toISOString().slice(0, 10) + 'T00:00:00Z';
+    const [r1, r2] = await Promise.allSettled([s1Feats(b, from), stacFeats(stacDateUrl(b, from, 100, 100))]);
+    if (tok !== openNextPasses.tok || sheet.hidden) return;
+    const now = Date.now(), orbitOf = p => p['sat:relative_orbit'] ?? (/_R(\d{3})_/.exec(p['s2:product_uri'] || '') || [])[1];
+    const acq = (r, f) => r.status === 'fulfilled' && r.value ? r.value.map(f) : null;
+    const a1 = acq(r1, x => ({ t: Date.parse(x.properties.datetime), plat: x.properties.platform, orbit: x.properties['sat:relative_orbit'], dir: x.properties['sat:orbit_state'], sar: true }));
+    const a2 = acq(r2, x => ({ t: Date.parse(x.properties.datetime), plat: x.properties.platform, orbit: orbitOf(x.properties) != null ? +orbitOf(x.properties) : null }));
+    const list = (a1 ? NC.nextPasses(a1, now, 12, 21) : []).concat(a2 ? NC.nextPasses(a2, now, 10, 21) : []).sort((p, q) => p.t - q.t);
+    const last = a => a && a.length ? a.reduce((m, x) => x.t > m.t ? x : m) : null, l1 = last(a1), l2 = last(a2);
+    const wd = t => new Date(t).toLocaleDateString('ar-SY-u-nu-latn', { weekday: 'long' });
+    const row = p => '<div class="clsrow"><i class="sw" style="background:' + (p.sar ? '#7fb6ff' : '#f2d68e') + '"></i><b>' + wd(p.t) + ' ' + fmtDate(p.t, true) + '</b> ' + timeText(p.t) + ' · ' +
+      (p.sar ? 'رادار ' + satName(p.plat) + ' ' + dirText(p.dir) : 'بصري ' + satName(p.plat) + ' <span class="muted">(قد تكون غائمة)</span>') + '</div>';
+    openSheet(sheetHead('مواعيد الصور القادمة') + '<p class="muted">فوق <span class="ltr">' + llText(c, 4) + '</span> في الأسابيع الثلاثة القادمة:</p>' +
+      (list.length ? list.slice(0, 16).map(row).join('') : '<p class="legend note">' + (a1 || a2 ? 'لم أجد مرورات منتظمة في الأيام الأربعين الأخيرة لأتوقع منها.' : 'تعذّر الاتصال بأرشيف الصور. تحقق من الإنترنت.') + '</p>') +
+      '<p class="note">آخر صورة رادار: ' + (l1 ? fmtDate(l1.t) + ' ' + timeText(l1.t) : '—') + (r1.status === 'rejected' ? ' (تعذّر الوصول إلى أرشيف الرادار)' : '') +
+      ' · آخر صورة بصرية: ' + (l2 ? fmtDate(l2.t) + ' ' + timeText(l2.t) : '—') + (r2.status === 'rejected' ? ' (تعذّر الوصول إلى أرشيف Sentinel-2)' : '') + '.</p>' +
+      '<p class="note">التوقع محسوب من دورة تكرار مدار كل قمر، لا من خطة التصوير الرسمية، فقد تتغير الخطة أحياناً. وتظهر الصورة في الأرشيف بعد التقاطها بساعات. الأوقات بتوقيت جهازك.</p>' +
+      '<p class="note">لا يمكن طلب تصوير مكان بعينه من هذه الأقمار المجانية، لكنها تصوّر اليابسة كلها بانتظام.</p>');
+  }
+
+  /* ---------- الاستخدامات: مداخل جاهزة إلى أدوات الاستوديو مرتبة حسب المجال ---------- */
+  function studioPreset(o) {
+    const keep = A && A.mode === 'studio' && !o.fresh, c = map.getCenter();
+    const center = keep ? A.center : { lat: c.lat, lng: c.lng }, side = keep ? A.side : (o.side || 3000);
+    closeSheet();
+    if (M.on) { M.on = false; M.pts = []; measureLayer.clearLayers(); setNav(null); }
+    pick = null; clearAnalysis(); panelMin = false;
+    runStudio(center, side, o);
+  }
+  function openUses() {
+    const P = (t, sub, act) => '<button class="item" data-act="' + act + '"><span class="nm">' + t + '<small>' + sub + '</small></span></button>';
+    openSheet(sheetHead('الرادار والاستخدامات') +
+      '<p class="muted">تُفتح كل أداة في استوديو الأقمار على ' + (A && A.mode === 'studio' ? 'مربعك الحالي' : 'وسط الخريطة الحالي، فحرّك الخريطة إلى المكان أولاً') + '.</p>' +
+      '<h3 class="sh">حلول</h3><div class="list">' +
+      P('بيانات الرادار (SAR)', 'صور Sentinel-1 بدقة نحو 10 م، ترى عبر الغيوم وفي الليل، كل يوم إلى ثلاثة أيام فوق سوريا', 'uSar') +
+      P('مواعيد الصور القادمة', 'متى يمر قمر الرادار والقمر البصري فوق المكان في الأسابيع الثلاثة القادمة', 'uNext') +
+      P('متابعة الحقول تلقائياً', 'احفظ حدود حقولك فيُنبّهك التطبيق بكل صورة صافية جديدة', 'uFields') + '</div>' +
+      '<h3 class="sh">الاستخدامات</h3><div class="list">' +
+      P('الكوارث: الفيضانات', 'خريطة الماء قبل الفيضان وبعده بالرادار، ومساحة الأرض المغمورة بالهكتار', 'uFlood') +
+      P('الكوارث: الحرائق', 'مساحة الأرض المحترقة بمقارنة مؤشر NBR قبل الحريق وبعده', 'uFire') +
+      P('الكوارث: الزلازل والانهيارات', 'تغيّر ارتداد الرادار بين تاريخين يُظهر الأماكن التي تغيّر سطحها', 'uQuake') +
+      P('الوعي البحري', 'السفن في البحر، والبقع الداكنة التي قد تكون تسرّب نفط', 'uSea') +
+      P('مراقبة البنية التحتية', 'البناء الجديد والحفريات وشق الطرق: تغيّر الرادار بين تاريخين', 'uInfra') +
+      P('الزراعة تحت الغيوم', 'نمو المحاصيل بمؤشر RVI الراداري في الشتاء والأيام الغائمة', 'uAgri') + '</div>' +
+      '<p class="note">الرادار هنا Sentinel-1 المجاني، بدقة نحو 10 م (لا دون المتر كالأقمار التجارية). ولا يمكن طلب تصوير مكان محدد، لكنه يصوّر سوريا كلها بانتظام.</p>', {
+      uSar: () => studioPreset({ src: 's1', view: 'sar_fc' }),
+      uNext: openNextPasses,
+      uFields: openPlaces,
+      uFlood: () => studioPreset({ src: 's1', view: 'sar_water', tool: 'water', side: 10000 }),
+      uFire: () => studioPreset({ src: 's2', view: 'nbr', tool: 'cmp', cmpMode: 'diff' }),
+      uQuake: () => studioPreset({ src: 's1', view: 'sar_vv', tool: 'cmp', cmpMode: 'diff' }),
+      uSea: () => studioPreset({ src: 's1', view: 'sar_vv', tool: 'sea', side: 10000 }),
+      uInfra: () => studioPreset({ src: 's1', view: 'sar_vv', tool: 'cmp', cmpMode: 'diff' }),
+      uAgri: () => studioPreset({ src: 's1', view: 'sar_rvi', tool: 'ts' })
+    });
   }
 
   function stSelect(i) {
@@ -2035,12 +2371,17 @@
     if (!st.scenes[i]) return;
     st.sel = i; st.cls = null; st.cmpRes = null;
     if (st.cmp === i) st.cmp = null;
+    if (st.wbefore === i) st.wbefore = null;
+    seaLayer.clearLayers();
     stRender();
   }
   function stSetTool(t) {
     const st = A.st;
     st.tool = t; st.msg = '';
+    if (t !== 'sea') seaLayer.clearLayers();
     if (t === 'cmp' && st.cmp != null) return stCompare();
+    if (t === 'water') return stWater();
+    if (t === 'sea') return stSea();
     if (t === 'cls' && st.cls && st.cls.sc === st.scenes[st.sel]) stOverlays(st.cls.canvas);
     else if (st.layer) stOverlays(st.layer.canvas);
     renderAnalysisPanel();
@@ -2055,8 +2396,12 @@
 
   function stLegend(L) {
     const v = L.v, s = L.stats, st = A.st;
-    const dl = '<p class="note">نُزّل ' + mb(L.bytes) + (L.bytes < 1e5 ? ' (من الذاكرة)' : '') + '. يحتوي بيانات Copernicus Sentinel معدّلة.</p>';
-    if (v.type === 'rgb') return '<p>' + esc(v.what) + '</p><p class="note">القنوات: أحمر ' + v.bands[0] + ' · أخضر ' + v.bands[1] + ' · أزرق ' + v.bands[2] + '. الألوان ممدودة تلقائياً لهذا المربع، فلا تقارن سطوعها بين تاريخين.</p>' + dl;
+    const dl = '<p class="note">نُزّل ' + mb(L.bytes) + (L.bytes < 1e5 ? ' (من الذاكرة)' : '') + '. يحتوي بيانات Copernicus Sentinel معدّلة' + (v.sar ? '، عبر Microsoft Planetary Computer' : '') + '.</p>';
+    const spk = v.sar ? '<div class="chips"><button class="chip' + (st.speckle ? ' on' : '') + '" data-act="stSpk">ترشيح الضجيج المرقّط ' + (st.speckle ? 'مفعّل' : 'معطّل') + '</button></div>' +
+      '<p class="note">صور الرادار فيها تنقيط طبيعي (speckle) يخففه مرشح Lee. القيم بالديسيبل تقريبية بنحو ±1.5 dB لأنها محسوبة بمعامل معايرة متوسط، أما المقارنة بين صورتين من المسار نفسه فدقيقة.</p>' : '';
+    if (v.type === 'rgb') return '<p>' + esc(v.what) + '</p>' + (v.sar
+      ? '<p class="note">أحمر VV من ' + v.rng[0][0] + ' إلى ' + v.rng[0][1] + ' dB · أخضر VH من ' + v.rng[1][0] + ' إلى ' + v.rng[1][1] + ' dB · أزرق ' + esc(v.abbr.split('-')[2] || '') + ' من ' + v.rng[2][0] + ' إلى ' + v.rng[2][1] + ' dB. المدى ثابت، فالألوان قابلة للمقارنة بين التواريخ.</p>' + spk
+      : '<p class="note">القنوات: أحمر ' + v.bands[0] + ' · أخضر ' + v.bands[1] + ' · أزرق ' + v.bands[2] + '. الألوان ممدودة تلقائياً لهذا المربع، فلا تقارن سطوعها بين تاريخين.</p>') + dl;
     const rp = NC.RAMPS[v.ramp] || NC.RAMP_RAINBOW, cellM2 = Math.pow(A.side / (L.N || stN(A.side)), 2);
     let hist = '';
     if (L.hist) {
@@ -2071,7 +2416,7 @@
     if (L.field) {
       const f = L.field, fs = f.stats;
       fld = '<div class="fbox"><p><b>داخل الحقل</b> (' + fieldArea(A.st.field.area) + (f.clear < 0.98 ? '، الصافي منه ' + pct(f.clear) : '') + ')</p>' +
-        (fs.n ? '<p>المتوسط <b>' + fmtV(fs.mean) + '</b> · الوسيط <b>' + fmtV(fs.p50) + '</b> · الانحراف المعياري ' + fmtV(fs.sd) + ' · من ' + fmtV(fs.min) + ' إلى ' + fmtV(fs.max) + '</p>' : '<p>الغيوم تغطي الحقل في هذا التاريخ.</p>') +
+        (fs.n ? '<p>المتوسط <b>' + fmtV(fs.mean) + '</b> · الوسيط <b>' + fmtV(fs.p50) + '</b> · الانحراف المعياري ' + fmtV(fs.sd) + ' · من ' + fmtV(fs.min) + ' إلى ' + fmtV(fs.max) + '</p>' : '<p>' + (v.sar ? 'الصورة لا تغطي الحقل.' : 'الغيوم تغطي الحقل في هذا التاريخ.') + '</p>') +
         (f.areas ? f.areas.filter(a => a.count).map(a => '<div class="clsrow"><i class="sw" style="background:rgb(' + a.c.join(',') + ')"></i>' + a.label + ' — <b>' + pctS(a.share) + '</b> <span class="muted">(' + areaText(a.count * cellM2) + ')</span></div>').join('') : '') +
         '</div><p class="note">وتحت إحصاءات المربع كاملاً:</p>';
     }
@@ -2079,12 +2424,52 @@
       (s.n ? '<p>المتوسط <b>' + fmtV(s.mean) + '</b> · الوسيط <b>' + fmtV(s.p50) + '</b> · الانحراف المعياري ' + fmtV(s.sd) + ' · من ' + fmtV(s.min) + ' إلى ' + fmtV(s.max) + '</p>' : '<p>لا توجد بكسلات صافية في هذا المربع.</p>') + areas +
       '<div class="chips"><button class="chip' + (!st.auto && v.lo != null ? ' on' : '') + '" data-act="stAuto" data-a="0"' + (v.lo == null ? ' disabled' : '') + '>مجال ثابت</button>' +
       '<button class="chip' + (st.auto || v.lo == null ? ' on' : '') + '" data-act="stAuto" data-a="1">تمديد تلقائي</button></div>' +
-      '<p>' + esc(v.what) + '</p><p class="note">المعادلة: <span class="ltr">' + esc(v.f) + '</span>. الرمادي المخطط غيوم أو ظلال لا تدخل في الحساب.</p>' + dl;
+      '<p>' + esc(v.what) + '</p><p class="note">المعادلة: <span class="ltr">' + esc(v.f) + '</span>.' + (v.sar ? '' : ' الرمادي المخطط غيوم أو ظلال لا تدخل في الحساب.') + '</p>' + spk + dl;
+  }
+  function stWaterBody(sc, busy, msg, opac) {
+    const an = A, st = an.st, W = st.water && st.water.sc === sc ? st.water : null;
+    const others = st.scenes.map((s, i) => [s, i]).filter(([s, i]) => i !== st.sel);
+    let h = '<p class="muted">الماء الهادئ أملس فيعكس موجات الرادار بعيداً ويبدو داكناً جداً، ولا تحجبه الغيوم ولا الليل. لرسم خريطة <b>الفيضان</b> اختر تاريخاً للمقارنة (قبل الحدث أو بعده):</p>' +
+      '<div class="chips dates"><button class="chip' + (st.wbefore == null ? ' on' : '') + '" data-act="stWb" data-i="-1">بلا مقارنة</button>' +
+      others.map(([s, i]) => '<button class="chip' + (i === st.wbefore ? ' on' : '') + (s.orbit === sc.orbit ? ' same' : '') + '" data-act="stWb" data-i="' + i + '">' + fmtDate(s.dt, true) + '<small>' + orbitTag(s) + '</small></button>').join('') + '</div>' + busy + msg;
+    if (!W || st.busy) return h;
+    const ha = n => areaText(n * W.cellM2), sh = n => W.valid ? pctS(n / W.valid) : '0%', sw = c => '<i class="sw" style="background:rgb(' + c.join(',') + ')"></i>';
+    if (W.mode === 'water') h += '<div class="legend"><div class="clsrow">' + sw(WATER_COLORS[1]) + 'ماء — <b>' + sh(W.counts[1]) + '</b> من المربع <span class="muted">(' + ha(W.counts[1]) + ')</span></div>' +
+      (W.field ? '<div class="fbox"><b>داخل الحقل:</b> ماء ' + ha(W.field[1]) + ' من ' + ha(W.field[0] + W.field[1]) + '</div>' : '') + '</div>';
+    else {
+      const rows = [[1, 'ماء دائم (في التاريخين)'], [2, 'أرض غمرها الماء (فيضان أو بحيرة جديدة)'], [3, 'ماء انحسر (جفاف أو تراجع الفيضان)']];
+      h += '<p>من <b>' + fmtDate(W.older.dt, true) + '</b> إلى <b>' + fmtDate(W.newer.dt, true) + '</b>:</p><div class="legend">' +
+        rows.map(([k, l]) => '<div class="clsrow">' + sw(WATER_COLORS[k]) + l + ' — <b>' + ha(W.counts[k]) + '</b> <span class="muted">(' + sh(W.counts[k]) + ')</span></div>').join('') +
+        (W.field ? '<div class="fbox"><b>داخل الحقل:</b> غُمر ' + ha(W.field[2]) + ' · انحسر الماء عن ' + ha(W.field[3]) + ' · ماء دائم ' + ha(W.field[1]) + '</div>' : '') + '</div>' +
+        (W.orbitDiff ? '<p class="note"><b>الصورتان من مسارين مختلفين:</b> ظلال الجبال والمباني تختلف بينهما وقد تظهر كتغيّر صغير. الأدق اختيار تاريخ مؤطّر من المسار نفسه.</p>' : '');
+    }
+    h += '<p class="note">عتبة الماء ' + W.thr.toFixed(1) + ' dB في VV ' + (W.method === 'otsu' ? '(حُسبت تلقائياً من توزيع القيم' + (W.mode === 'flood' ? ' وطُبّقت على التاريخين' : '') + ')' : '(قيمة ثابتة متعارف عليها، لأن الماء قليل في المربع فلا تُحسب عتبة موثوقة)') +
+      '. قد تظهر ظلال الجبال والطرق والمطارات والرمال الملساء جداً كماء، ولا يُرى الماء تحت الأشجار الكثيفة أو بين المباني، والريح القوية تخشّن سطح البحيرات فتُخفي بعضها.</p>' +
+      '<p class="note">نُزّل ' + mb(W.bytes) + (W.bytes < 1e5 ? ' (من الذاكرة)' : '') + '. يحتوي بيانات Copernicus Sentinel معدّلة، عبر Microsoft Planetary Computer.</p>' + opac;
+    return h;
+  }
+  function stSeaBody(sc, busy, msg, opac) {
+    const st = A.st, S = st.sea && st.sea.sc === sc ? st.sea : null;
+    let h = '<p class="muted">يبحث في البحر عن <b>السفن</b> (نقاط ساطعة جداً لأن هيكلها المعدني يعكس الموجات بقوة) وعن <b>البقع الداكنة</b> التي قد تكون تسرّب نفط (الزيت يهدّئ الأمواج فيبدو البحر أدكن).</p>' + busy + msg;
+    if (!S || st.busy) return h;
+    if (S.reason === 'nosea') return h + '<p class="legend note">لا يوجد بحر كافٍ في هذا المربع' + (S.seaSrc === 'dem' ? ' (حسب نموذج الارتفاع)' : '') + '. انقل المربع إلى الساحل، واستخدم «الماء والفيضان» للبحيرات والسدود.</p>';
+    const go = (k, j, l) => '<button class="chip" data-act="seaGo" data-k="' + k + '" data-i="' + j + '">' + l + '</button>';
+    h += '<div class="k"><span><i style="background:#ffd84a"></i>سفن محتملة <b>' + S.ships.length + '</b></span><span><i style="background:rgb(230,40,200)"></i>بقع داكنة <b>' + S.spots.length + '</b>' +
+      (S.spots.length ? ' (' + areaText(S.spots.reduce((a, x) => a + x.ha, 0) * 1e4) + ')' : '') + '</span></div>' +
+      (S.ships.length ? '<p class="muted">السفن (اضغط للانتقال إليها):</p><div class="chips">' + S.ships.slice(0, 12).map((x, j) => go('ship', j, (j + 1) + ' · نحو ' + Math.round(x.len) + ' م')).join('') + '</div>' : '') +
+      (S.spots.length ? '<p class="muted">البقع الداكنة:</p><div class="chips">' + S.spots.slice(0, 8).map((x, j) => go('spot', j, (j + 1) + ' · ' + areaText(x.ha * 1e4))).join('') + '</div>' : '') +
+      (S.calm ? '<p class="legend note">البحر هادئ جداً في هذه الصورة (رياح ضعيفة)، فهو داكن كله ولا تتميز فيه البقع. جرّب تاريخاً آخر.</p>' : '') +
+      '<p class="note">مساحة البحر في المربع ' + areaText(S.seaHa * 1e4) + ' (' + (S.seaSrc === 'dem' ? 'حسب نموذج الارتفاع' : 'مقدّرة من قناة VH') + ')، ومتوسط ارتداده ' + fmtV(S.seaDb) + ' dB.</p>' +
+      '<p class="note">دقة الصورة نحو 20 م، فتظهر السفن الأطول من 20 إلى 30 م تقريباً ولا يُعرف نوعها، والطول تقريبي. المنصات والعوامات والصخور الثابتة قد تظهر كسفن، فقارن تاريخين: السفينة تتحرك. والبقع الداكنة قد تكون مناطق رياح ضعيفة أو طحالب لا نفطاً، فتحقق منها بصورة أخرى قبل أي استنتاج.</p>' + opac;
+    return h;
   }
   function stToolBody() {
     const an = A, st = an.st, sc = st.scenes[st.sel], v = stView(st);
     const lay = st.layer && st.layer.sc === sc ? st.layer : null;
-    const head = '<p class="s2head">صورة <b>' + fmtDate(sc.dt) + '</b> (' + agoText(daysAgo(sc.dt)) + ') من ' + esc(sc.info.platform) +
+    const head = sc.sar
+      ? '<p class="s2head">صورة رادار <b>' + fmtDate(sc.dt) + '</b> الساعة ' + timeText(sc.dt) + ' (' + agoText(daysAgo(sc.dt)) + ') من ' + esc(sc.plat) + ' · مسار ' + esc(orbitTag(sc)) +
+        (lay && lay.valid < 0.98 ? ' · خارج حدود الصورة ' + pct(1 - lay.valid) : '') + '</p>'
+      : '<p class="s2head">صورة <b>' + fmtDate(sc.dt) + '</b> (' + agoText(daysAgo(sc.dt)) + ') من ' + esc(sc.info.platform) +
       (lay ? ' · غيوم داخل المربع <b>' + pct(lay.cloud) + '</b>' + (lay.valid < 0.98 ? ' · خارج حدود الصورة ' + pct(1 - lay.valid) : '') : '') +
       (lay && lay.cloud > 0.5 ? '<br><b>الغيوم تغطي معظم المربع في هذا التاريخ، فاختر صورة أخرى.</b>' : '') + '</p>';
     const busy = st.busy ? '<div class="prog"><div class="spin"></div>' + esc(st.busy) + '</div>' : '';
@@ -2097,9 +2482,10 @@
     if (st.tool === 'cmp') {
       const vc = st.cmpMode === 'diff' ? stScalar(st) : v;
       let h = '<p class="muted">الصورة الأولى: <b>' + fmtDate(sc.dt, true) + '</b> (المختارة أعلاه). اختر تاريخاً للمقارنة:</p><div class="chips dates">' +
-        st.scenes.map((s, i) => i === st.sel ? '' : '<button class="chip' + (i === st.cmp ? ' on' : '') + '" data-act="stCmp" data-i="' + i + '">' + fmtDate(s.dt, true) + '<small>غيوم ' + Math.round(s.cc ?? 0) + '%</small></button>').join('') + '</div>' +
+        st.scenes.map((s, i) => i === st.sel ? '' : '<button class="chip' + (i === st.cmp ? ' on' : '') + (s.sar && s.orbit === sc.orbit ? ' same' : '') + '" data-act="stCmp" data-i="' + i + '">' + fmtDate(s.dt, true) + '<small>' + (s.sar ? orbitTag(s) : 'غيوم ' + Math.round(s.cc ?? 0) + '%') + '</small></button>').join('') + '</div>' +
+        (sc.sar ? '<p class="note">التواريخ المؤطّرة من المسار نفسه (' + esc(orbitTag(sc)) + ')، وهي الأدق للمقارنة لأن زاوية رؤية القمر فيها واحدة.</p>' : '') +
         '<div class="seg tools"><button data-act="stCmpMode" data-m="swipe" class="' + (st.cmpMode === 'swipe' ? 'on' : '') + '">سحب بين الصورتين</button><button data-act="stCmpMode" data-m="diff" class="' + (st.cmpMode === 'diff' ? 'on' : '') + '">خريطة التغيّر</button></div>' +
-        '<p class="note">العرض المستخدم: ' + esc(vc.name) + (st.cmpMode === 'diff' && v.type === 'rgb' ? ' (خريطة التغيّر تحتاج مؤشراً رقمياً، فاستُخدم NDVI)' : '') + '.</p>' + busy + msg;
+        '<p class="note">العرض المستخدم: ' + esc(vc.name) + (st.cmpMode === 'diff' && v.type === 'rgb' ? ' (خريطة التغيّر تحتاج مؤشراً رقمياً، فاستُخدم ' + (v.sar ? 'VV' : 'NDVI') + ')' : '') + '.</p>' + busy + msg;
       const R = st.cmpRes;
       if (R && !st.busy && R.mode === 'swipe') {
         h += '<div class="opac" dir="ltr"><span>' + fmtDate(R.a.dt, true) + '</span><input type="range" min="0" max="100" value="' + st.swipe + '" data-input="swipe" aria-label="موضع السحب بين الصورتين"><span>' + fmtDate(R.b.dt, true) + '</span></div>' +
@@ -2111,30 +2497,35 @@
           '<div class="k"><span><i style="background:rgb(190,25,30)"></i>انخفاض واضح <b>' + pct(s.loss) + '</b> (' + areaText(s.loss * s.n * cellM2) + ')</span>' +
           '<span><i style="background:rgb(20,120,50)"></i>ارتفاع واضح <b>' + pct(s.gain) + '</b> (' + areaText(s.gain * s.n * cellM2) + ')</span></div>' +
           (R.field ? '<div class="fbox"><b>داخل الحقل:</b> انخفاض واضح <b>' + pct(R.field.loss) + '</b> (' + areaText(R.field.lossN * cellM2) + ') · ارتفاع واضح <b>' + pct(R.field.gain) + '</b> (' + areaText(R.field.gainN * cellM2) + ') · متوسط التغيّر <b>' + f(R.field.mean || 0) + '</b></div>' : '') +
-          '<p>تغيّر <b>' + esc(R.v.abbr) + '</b> من ' + fmtDate(R.older.dt, true) + ' إلى ' + fmtDate(R.newer.dt, true) + '. الأحمر انخفاض، والأخضر ارتفاع، والرمادي الفاتح تغيّر أقل من ' + (R.kind === 'ratio' ? '10%' : '0.1') + '. متوسط التغيّر <b>' + f(s.mean) + '</b>.</p>' +
-          '<p class="note">فرق المؤشر يتأثر أيضاً بالموسم وزاوية الشمس والرطوبة، فقارن صورتين من الموسم نفسه حين تريد رصد تغيّر دائم كالبناء أو الحرائق.</p>' + opac;
+          '<p>تغيّر <b>' + esc(R.v.abbr) + '</b> من ' + fmtDate(R.older.dt, true) + ' إلى ' + fmtDate(R.newer.dt, true) + '. الأحمر انخفاض، والأخضر ارتفاع، والرمادي الفاتح تغيّر أقل من ' + (R.kind === 'ratio' ? '10%' : fmtV(s.thr) + (R.v.sar && /db/i.test(R.v.f) ? ' dB' : '')) + '. متوسط التغيّر <b>' + f(s.mean) + '</b>.</p>' +
+          (R.v.sar
+            ? '<p class="note">ارتفاع الارتداد يعني سطحاً أخشن أو منشآت جديدة أو نمو نبات، وانخفاضه يعني ماءً أو سطحاً أملس أو هدم مبانٍ أو حصاداً. المطر يرفع الارتداد مؤقتاً لأن التربة المبللة تعكس أكثر.' + (R.older.orbit !== R.newer.orbit ? ' <b>الصورتان من مسارين مختلفين، فبعض التغيّر سببه اختلاف زاوية الرؤية.</b>' : '') + '</p>'
+            : '<p class="note">فرق المؤشر يتأثر أيضاً بالموسم وزاوية الشمس والرطوبة، فقارن صورتين من الموسم نفسه حين تريد رصد تغيّر دائم كالبناء أو الحرائق.</p>') + opac;
       } else if (st.cmp == null) h += '<p class="note">اختر تاريخاً من القائمة لبدء المقارنة.</p>';
       return h;
     }
     if (st.tool === 'ts') {
-      const vs = stScalar(st), per = vs.bands.length * 1.2 + 0.3;
+      const vs = stScalar(st), per = sc.sar ? 0.08 : vs.bands.length * 1.2 + 0.3;
       let h = '<p class="muted">يحسب <b>' + esc(vs.abbr) + '</b> (' + esc(vs.name) + ') لكل صورة' + (v.type === 'rgb' ? '، لأن العرض الحالي تركيب ألوان' : '') + (st.field ? ': متوسط الحقل الذي رسمته وتفاوت قيمه.' : ': متوسط ' + (an.side > 1000 ? 'مساحة 1 × 1 كم في وسط المربع' : 'المربع') + '، وقيمة النقطة المركزية. ارسم حقلاً لتحسبه داخل حدوده فقط.') + '</p>' +
         '<div class="chips">' + ST_TS_COUNTS.map(c => '<button class="chip' + (st.tsCount === c ? ' on' : '') + '" data-act="stTsN" data-n="' + c + '">' + c + ' صورة</button>').join('') + '</div>' +
-        '<p class="note">التحميل التقريبي نحو ' + Math.round(Math.min(st.tsCount, st.scenes.length) * per) + ' ميغابايت، ويُفضّل استخدام Wi-Fi. الصور تُختار موزعة على الفترة، والأقل غيوماً في كل جزء.</p>' +
+        (sc.sar ? '<p class="note">تُستخدم صور المسار نفسه فقط (' + esc(orbitTag(sc)) + '، ' + st.scenes.filter(x => x.orbit === sc.orbit).length + ' صورة) حتى تكون القيم قابلة للمقارنة. التحميل صغير، أقل من ' + Math.max(1, Math.ceil(Math.min(st.tsCount, st.scenes.length) * per)) + ' ميغابايت.</p>'
+          : '<p class="note">التحميل التقريبي نحو ' + Math.round(Math.min(st.tsCount, st.scenes.length) * per) + ' ميغابايت، ويُفضّل استخدام Wi-Fi. الصور تُختار موزعة على الفترة، والأقل غيوماً في كل جزء.</p>') +
         '<button class="btn sm' + (st.ts && st.ts.running ? ' ghost' : '') + '" data-act="stTs">' + (st.ts && st.ts.running ? 'إيقاف' : 'ابدأ السلسلة الزمنية') + '</button>';
       if (st.ts) h += (st.ts.running ? '<div class="prog"><div class="spin"></div>الصورة ' + (st.ts.pts.length + 1) + ' من ' + st.ts.total + '…</div>' : st.ts.stopped ? '<p class="note">أُوقفت السلسلة.</p>' : '') + stChart(st.ts) + stTsSummary(st.ts);
       const tl = st.tl;
-      h += '<div class="tlbox"><p class="muted"><b>فيلم زمني:</b> حتى ' + st.tsCount + ' لقطة بالعرض الحالي (' + esc(v.name) + ')' + (st.field ? ' للحقل' : '') + '، يتخطى الصور الغائمة، ويُحفظ GIF متحركاً تشاركه.</p>' +
-        '<p class="note">التحميل التقريبي نحو ' + Math.round(Math.min(st.tsCount, st.scenes.length) * (v.bands.length * 1.2 + 0.3)) + ' ميغابايت.</p>' +
+      h += '<div class="tlbox"><p class="muted"><b>فيلم زمني:</b> حتى ' + st.tsCount + ' لقطة بالعرض الحالي (' + esc(v.name) + ')' + (st.field ? ' للحقل' : '') + (sc.sar ? '، من صور المسار نفسه' : '، يتخطى الصور الغائمة') + '، ويُحفظ GIF متحركاً تشاركه.</p>' +
+        '<p class="note">التحميل التقريبي نحو ' + Math.max(1, Math.round(Math.min(st.tsCount, st.scenes.length) * (sc.sar ? 0.3 : v.bands.length * 1.2 + 0.3))) + ' ميغابايت.</p>' +
         '<button class="btn sm' + (tl && tl.running ? ' ghost' : '') + '" data-act="stTl">' + (tl && tl.running ? 'إيقاف' : 'اصنع الفيلم') + '</button>';
       if (tl) {
         if (tl.running) h += '<div class="prog"><div class="spin"></div>اللقطة ' + Math.min(tl.done + 1, tl.total) + ' من ' + tl.total + '…</div>';
-        else if (tl.url) h += '<img class="tlimg" src="' + tl.url + '" alt="فيلم زمني"><p class="note">' + tl.frames + ' لقطة' + (tl.skipped ? '، وتُخطّيت ' + tl.skipped + ' صور غائمة' : '') + ' · نُزّل ' + mb(tl.bytes || 0) + '.</p><button class="btn sm ghost" data-act="stTlSave">حفظ أو مشاركة GIF</button>';
-        else h += '<p class="note">' + (tl.stopped ? 'أُوقف الفيلم.' : 'لم تُصنع لقطات: كل الصور المختارة غائمة فوق المربع.') + '</p>';
+        else if (tl.url) h += '<img class="tlimg" src="' + tl.url + '" alt="فيلم زمني"><p class="note">' + tl.frames + ' لقطة' + (tl.skipped ? '، وتُخطّيت ' + tl.skipped + (sc.sar ? ' صور بلا بيانات كافية' : ' صور غائمة') : '') + ' · نُزّل ' + mb(tl.bytes || 0) + '.</p><button class="btn sm ghost" data-act="stTlSave">حفظ أو مشاركة GIF</button>';
+        else h += '<p class="note">' + (tl.stopped ? 'أُوقف الفيلم.' : sc.sar ? 'لم تُصنع لقطات: الصور المختارة لا تغطي المربع.' : 'لم تُصنع لقطات: كل الصور المختارة غائمة فوق المربع.') + '</p>';
       }
       h += '</div>';
       return h;
     }
+    if (st.tool === 'water') return head + stWaterBody(sc, busy, msg, opac);
+    if (st.tool === 'sea') return head + stSeaBody(sc, busy, msg, opac);
     const isZ = st.clsMode === 'zones', vz = stScalar(st);
     let h = head + '<div class="seg tools"><button data-act="stClsMode" data-m="kmeans" class="' + (!isZ ? 'on' : '') + '">تصنيف طيفي</button><button data-act="stClsMode" data-m="zones" class="' + (isZ ? 'on' : '') + '">مناطق المؤشر</button></div>';
     if (isZ) h += '<p class="muted">يقسم <b>' + esc(vz.abbr) + '</b> (' + esc(vz.name) + ')' + (v.type === 'rgb' ? '، لأن العرض الحالي تركيب ألوان،' : '') + ' إلى مناطق متدرجة، كخرائط «مناطق الإنتاجية» في الزراعة الدقيقة. غيّر المؤشر من أداة «عرض».</p>' +
@@ -2156,8 +2547,12 @@
     const an = A, st = an.st, sc = st.scenes[st.sel];
     const top = panel.scrollTop, strip0 = panel.querySelector('.scenes'), left = strip0 ? strip0.scrollLeft : null;
     const filt = ST_MONTHS.find(m => m[0] === st.months), cl = ST_CLOUDS.find(c => c[0] === st.cloud);
-    const filtTxt = (filt ? filt[1] : st.months + ' أشهر') + ' · غيوم ' + (st.cloud >= 100 ? 'أي نسبة' : '≤ ' + (cl ? cl[1] : st.cloud + '%'));
-    const sub = sc ? fmtDate(sc.dt, true) + ' · ' + (st.tool === 'cls' && st.cls && st.cls.sc === sc ? 'تصنيف' : st.tool === 'cmp' && st.cmpRes ? 'مقارنة' : esc(stView(st).name)) : '';
+    const sar = st.src === 's1', mTxt = filt ? filt[1] : st.months + ' أشهر';
+    const filtTxt = sar ? mTxt + ' · كل الصور' : mTxt + ' · غيوم ' + (st.cloud >= 100 ? 'أي نسبة' : '≤ ' + (cl ? cl[1] : st.cloud + '%'));
+    const sub = sc ? fmtDate(sc.dt, true) + ' · ' + (sar ? 'رادار · ' : '') + (st.tool === 'cls' && st.cls && st.cls.sc === sc ? 'تصنيف' : st.tool === 'cmp' && st.cmpRes ? 'مقارنة' :
+      st.tool === 'water' ? 'الماء' : st.tool === 'sea' ? 'البحر' : esc(stView(st).name)) : '';
+    const srcSeg = '<div class="seg src" role="group" aria-label="مصدر الصور">' + [['s2', 'بصري · Sentinel-2'], ['s1', 'رادار · Sentinel-1']].map(([k, l]) =>
+      '<button data-act="stSrc" data-s="' + k + '" class="' + (st.src === k ? 'on' : '') + '" aria-pressed="' + (st.src === k) + '">' + l + '</button>').join('') + '</div>';
     let h = '<div class="ph"><h2>استوديو الأقمار ' + sideLabel(an.side) + ' <small class="ltr coords">' + llText(an.center, 5) + '</small><small class="minsub">' + sub + '</small></h2>' + headBtns() + '<button class="x" data-act="aClose" aria-label="إغلاق الاستوديو">' + I.close + '</button></div>';
     if (st.drawing) {
       const n = st.dpts.length;
@@ -2167,27 +2562,31 @@
       panel.hidden = false; panel.classList.remove('min'); layout();
       return;
     }
-    if (an.status.scenes === 'wait') h += '<div class="prog"><div class="spin"></div>جارٍ البحث في أرشيف Sentinel-2 (' + filtTxt + ')…</div>';
+    h += srcSeg;
+    if (an.status.scenes === 'wait') h += '<div class="prog"><div class="spin"></div>' + (sar ? 'جارٍ البحث في أرشيف الرادار Sentinel-1 (' : 'جارٍ البحث في أرشيف Sentinel-2 (') + filtTxt + ')…</div>';
     else if (an.status.scenes === 'fail') h += '<p class="legend note">' + esc(an.err.scenes) + '</p><div class="chips"><button class="chip" data-act="stFilt">تصفية: ' + filtTxt + '</button><button class="chip" data-act="stRetry">إعادة المحاولة</button></div>';
-    else if (!st.scenes.length) h += '<p class="legend note">لا توجد صور في هذه الفترة بهذه النسبة من الغيوم. وسّع الفترة أو اسمح بغيوم أكثر.</p><div class="chips"><button class="chip" data-act="stFilt">تصفية: ' + filtTxt + '</button></div>';
+    else if (!st.scenes.length) h += '<p class="legend note">' + (sar ? 'لا توجد صور رادار لهذا المكان في هذه الفترة. وسّع الفترة.' : 'لا توجد صور في هذه الفترة بهذه النسبة من الغيوم. وسّع الفترة أو اسمح بغيوم أكثر.') + '</p><div class="chips"><button class="chip" data-act="stFilt">تصفية: ' + filtTxt + '</button></div>';
     else {
       h += '<div class="scenes" aria-label="الصور المتاحة">' +
         '<button class="scene filt" data-act="stFilt"><span class="th">⚙</span><b>تصفية</b><small>' + st.scenes.length + ' صورة</small></button>' +
         st.scenes.map((s, i) => '<button class="scene' + (i === st.sel ? ' on' : '') + (st.tool === 'cmp' && i === st.cmp ? ' cmp' : '') + '" data-act="stScene" data-i="' + i + '" aria-pressed="' + (i === st.sel) + '">' +
-          '<span class="th">' + (s.thumb ? '<img src="' + esc(s.thumb) + '" loading="lazy" alt="" referrerpolicy="no-referrer">' : '') + '</span><b>' + fmtDate(s.dt, true) + '</b><small>غيوم ' + Math.round(s.cc ?? 0) + '%</small></button>').join('') + '</div>' +
-        '<p class="note" style="margin:0 0 6px">' + filtTxt + ' · نسبة الغيوم للمشهد كله، أما داخل مربعك فتظهر بعد فتح الصورة.</p>' +
-        '<div class="seg tools">' + ST_TOOLS.map(([t, l]) => '<button data-act="stTool" data-t="' + t + '" class="' + (st.tool === t ? 'on' : '') + '" aria-pressed="' + (st.tool === t) + '">' + l + '</button>').join('') + '</div>' +
+          '<span class="th">' + (s.thumb ? '<img src="' + esc(s.thumb) + '" loading="lazy" alt="" referrerpolicy="no-referrer">' : '') + '</span><b>' + fmtDate(s.dt, true) + '</b><small>' + (s.sar ? orbitTag(s) + ' · ' + timeText(s.dt) : 'غيوم ' + Math.round(s.cc ?? 0) + '%') + '</small></button>').join('') + '</div>' +
+        '<p class="note" style="margin:0 0 6px">' + filtTxt + (sar ? ' · الرادار لا تحجبه الغيوم. الرقم بعد «صاعد» أو «هابط» رقم المسار، وصور المسار نفسه وحدها تُقارن بدقة.' : ' · نسبة الغيوم للمشهد كله، أما داخل مربعك فتظهر بعد فتح الصورة.') + '</p>' +
+        '<div class="seg tools' + (sar ? ' n5' : '') + '">' + (sar ? ST_TOOLS_S1 : ST_TOOLS).map(([t, l]) => '<button data-act="stTool" data-t="' + t + '" class="' + (st.tool === t ? 'on' : '') + '" aria-pressed="' + (st.tool === t) + '">' + l + '</button>').join('') + '</div>' +
         (st.field
           ? '<div class="fbar"><span><i class="sw" style="background:#7fe0ff"></i> ' + (st.field.name ? '«' + esc(st.field.name) + '»' : 'الحقل') + ': <b>' + fieldArea(st.field.area) + '</b></span>' +
             (st.field.id ? '' : '<button class="chip on" data-act="fSave">احفظ في حقولي</button>') + '<button class="chip" data-act="fDraw">تعديل</button><button class="chip" data-act="fClear">إزالة</button></div>'
           : '<div class="fbar"><button class="chip" data-act="fDraw">ارسم حقلاً لتحليله وحده</button><span class="muted">إحصاءات وسلسلة زمنية ومناطق داخل حدوده</span></div>') + stToolBody();
     }
-    const hasVals = (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'diff') || (st.tool === 'cls' && st.cls && st.cls.sc === sc) || (st.layer && st.layer.values && st.layer.sc === sc);
+    const hasVals = (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'diff') || (st.tool === 'cls' && st.cls && st.cls.sc === sc) || (st.tool === 'water' && st.water && st.water.sc === sc) ||
+      (st.tool !== 'sea' && st.layer && st.layer.values && st.layer.sc === sc);
     h += '<div class="acts"><button class="btn sm" data-act="stKmz"' + (an.overlay ? '' : ' disabled') + '>تصدير KMZ</button>' +
       (hasVals ? '<button class="btn sm ghost" data-act="stTif">GeoTIFF للقيم</button>' : '') +
       (st.ts && st.ts.pts.length && !st.ts.running ? '<button class="btn sm ghost" data-act="stCsv">CSV للسلسلة</button>' : '') +
+      (st.tool === 'sea' && st.sea && st.sea.sc === sc && st.sea.ships.length ? '<button class="btn sm ghost" data-act="seaCsv">CSV للسفن</button>' : '') +
       '<button class="btn sm ghost" data-act="st3d"' + (an.overlay ? '' : ' disabled') + '>ثلاثي الأبعاد</button>' +
       '<button class="btn sm ghost" data-act="stRep"' + (an.overlay ? '' : ' disabled') + '>تقرير صورة</button>' +
+      '<button class="btn sm ghost" data-act="stNext">مواعيد الصور القادمة</button><button class="btn sm ghost" data-act="stUses">الاستخدامات</button>' +
       '<button class="btn sm ghost" data-act="aSave">حفظ كموقع</button><button class="btn sm ghost" data-act="stPick">شرح المؤشرات</button></div>';
     panel.innerHTML = h;
     panel.hidden = false;
@@ -2206,27 +2605,38 @@
     const st = A && A.st;
     if (!st) return;
     const item = (id, title, sub, what, extra) => '<button class="vitem' + (st.view === id ? ' on' : '') + '" data-act="v" data-id="' + id + '" data-k="' + esc((title + ' ' + sub + ' ' + what + ' ' + (extra || '')).toLowerCase()) + '"><b>' + title + '</b> <span class="ltr muted">' + esc(sub) + '</span><small>' + what + '</small></button>';
-    const groups = [['combos', 'تركيبات الألوان', NC.S2_COMBOS.map(c => item(c.id, c.name, c.bands.join('-'), c.what, 'rgb'))]]
-      .concat(NC.INDEX_GROUPS.map(([g, gname]) => [g, gname, NC.S2_INDICES.filter(x => x.g === g).map(x => item(x.id, x.name, x.abbr, x.what, x.f + ' ' + gname))]));
-    let h = sheetHead('طرق العرض والمؤشرات') +
-      '<input id="vq" class="fx" dir="rtl" autocomplete="off" spellcheck="false" placeholder="ابحث: NDVI، ماء، حريق، حديد…" aria-label="بحث في المؤشرات">' +
+    const sar = st.src === 's1';
+    const groups = sar
+      ? [['scombos', 'تركيبات الرادار', NC.S1_COMBOS.map(c => item(c.id, c.name, c.abbr, c.what, 'rgb sar'))], ['sind', 'مؤشرات الرادار', NC.S1_INDICES.map(x => item(x.id, x.name, x.abbr, x.what, x.f + ' رادار'))]]
+      : [['combos', 'تركيبات الألوان', NC.S2_COMBOS.map(c => item(c.id, c.name, c.bands.join('-'), c.what, 'rgb'))]]
+        .concat(NC.INDEX_GROUPS.map(([g, gname]) => [g, gname, NC.S2_INDICES.filter(x => x.g === g).map(x => item(x.id, x.name, x.abbr, x.what, x.f + ' ' + gname))]));
+    let h = sheetHead(sar ? 'عروض الرادار ومؤشراته' : 'طرق العرض والمؤشرات') +
+      '<input id="vq" class="fx" dir="rtl" autocomplete="off" spellcheck="false" placeholder="' + (sar ? 'ابحث: ماء، نبات، VV…' : 'ابحث: NDVI، ماء، حريق، حديد…') + '" aria-label="بحث في المؤشرات">' +
       '<div class="chips">' + groups.map(([g, gname, items]) => '<button class="chip" data-act="vcat" data-c="' + g + '">' + gname + ' <small>' + items.length + '</small></button>').join('') +
       '<button class="chip" data-act="vcat" data-c="fx">معادلة خاصة</button></div>' +
       groups.map(([g, gname, items]) => '<section class="vsec" id="vs-' + g + '"><h3 class="sh">' + gname + '</h3><div class="vlist">' + items.join('') + '</div></section>').join('');
-    h += '<section class="vsec" id="vs-fx"><h3 class="sh">معادلة خاصة</h3><p class="muted">استخدم القنوات B1 إلى B12 وB8A، والعمليات + − × ÷ ^ والأقواس، والدوال sqrt وabs وlog وexp وmin وmax. القيم انعكاسية سطحية بين 0 و1 تقريباً.</p>' +
-      '<input id="fx" class="fx" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(st.formula || '(B8-B4)/(B8+B4)') + '" aria-label="المعادلة">' +
-      '<p id="fxErr" class="note" role="alert"></p><div class="chips">' + ST_FX_EXAMPLES.map(e => '<button class="chip ltr" data-act="fxEx" data-f="' + esc(e) + '">' + esc(e) + '</button>').join('') + '</div>' +
-      '<button class="btn" style="width:100%" data-act="fxGo">طبّق المعادلة</button>' +
-      '<details style="margin-top:12px"><summary class="muted">جدول قنوات Sentinel-2</summary><table class="bt">' +
-      Object.entries(NC.S2_BANDS).map(([id, b]) => '<tr><td class="ltr"><b>' + id + '</b></td><td>' + b.name + '</td><td class="ltr">' + b.nm + ' nm</td><td>' + b.res + ' م</td></tr>').join('') + '</table></details></section>';
+    const exs = sar ? ['db(VV)', 'db(VH)', 'db(VV)-db(VH)', '4*VH/(VV+VH)', 'VH/VV'] : ST_FX_EXAMPLES, cur = sar ? st.sformula || 'db(VV)-db(VH)' : st.formula || '(B8-B4)/(B8+B4)';
+    h += '<section class="vsec" id="vs-fx"><h3 class="sh">معادلة خاصة</h3><p class="muted">' + (sar
+      ? 'استخدم القناتين VV وVH (معامل الارتداد الخطي σ0)، والدالة db() للتحويل إلى ديسيبل، والعمليات + − × ÷ ^ والأقواس، والدوال sqrt وabs وlog وexp وmin وmax.'
+      : 'استخدم القنوات B1 إلى B12 وB8A، والعمليات + − × ÷ ^ والأقواس، والدوال sqrt وabs وlog وexp وmin وmax. القيم انعكاسية سطحية بين 0 و1 تقريباً.') + '</p>' +
+      '<input id="fx" class="fx" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(cur) + '" aria-label="المعادلة">' +
+      '<p id="fxErr" class="note" role="alert"></p><div class="chips">' + exs.map(e => '<button class="chip ltr" data-act="fxEx" data-f="' + esc(e) + '">' + esc(e) + '</button>').join('') + '</div>' +
+      '<button class="btn" style="width:100%" data-act="fxGo">طبّق المعادلة</button>' + (sar
+      ? '<details style="margin-top:12px"><summary class="muted">عن قناتي الرادار</summary><p class="note">Sentinel-1 رادار من النطاق C (طول موجته 5.6 سم) يرسل موجات بالاستقطاب العمودي ويستقبلها عمودية (VV) وأفقية (VH). VV حساس لخشونة السطح والماء والمباني، وVH لحجم النبات وتشابكه. دقة المنتج نحو 20 × 22 م، وبكسله 10 م.</p></details></section>'
+      : '<details style="margin-top:12px"><summary class="muted">جدول قنوات Sentinel-2</summary><table class="bt">' +
+      Object.entries(NC.S2_BANDS).map(([id, b]) => '<tr><td class="ltr"><b>' + id + '</b></td><td>' + b.name + '</td><td class="ltr">' + b.nm + ' nm</td><td>' + b.res + ' م</td></tr>').join('') + '</table></details></section>');
     openSheet(h, {
-      v: b => { st.view = b.dataset.id; store.set('stView', st.view); closeSheet(); stAfterView(); },
+      v: b => { st.view = b.dataset.id; store.set(sar ? 'stSView' : 'stView', st.view); closeSheet(); stAfterView(); },
       vcat: b => { const el = sheet.querySelector('#vs-' + b.dataset.c); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
       fxEx: b => { sheet.querySelector('#fx').value = b.dataset.f; sheet.querySelector('#fxErr').textContent = ''; },
       fxGo: () => {
         const src = sheet.querySelector('#fx').value;
-        try { NC.compileFormula(src); } catch (e) { sheet.querySelector('#fxErr').textContent = e.message; return; }
-        st.formula = src; st.view = 'formula'; store.set('stFormula', src); store.set('stView', 'formula');
+        try {
+          const v = viewById(sar ? 'sformula' : 'formula', src);
+          if (!!v.sar !== sar) throw new Error(sar ? 'استخدم قناتي الرادار VV وVH فقط. لقنوات B1 إلى B12 بدّل المصدر إلى «بصري».' : 'قناتا VV وVH من الرادار. بدّل المصدر إلى «رادار» لاستخدامهما.');
+        } catch (e) { sheet.querySelector('#fxErr').textContent = e.message; return; }
+        if (sar) { st.sformula = src; st.view = 'sformula'; store.set('stSFormula', src); store.set('stSView', 'sformula'); }
+        else { st.formula = src; st.view = 'formula'; store.set('stFormula', src); store.set('stView', 'formula'); }
         closeSheet(); stAfterView();
       }
     });
@@ -2245,9 +2655,11 @@
     let m = st.months, c = st.cloud;
     const chips = (list, cur, act) => list.map(([v, l]) => '<button class="chip' + (v === cur ? ' on' : '') + '" data-act="' + act + '" data-v="' + v + '">' + l + '</button>').join('');
     const mark = (act, cur) => sheet.querySelectorAll('[data-act=' + act + ']').forEach(x => x.classList.toggle('on', +x.dataset.v === cur));
+    const sar = st.src === 's1';
     openSheet(sheetHead('تصفية الصور') + '<h3 class="sh">الفترة</h3><div class="chips">' + chips(ST_MONTHS, m, 'fm') + '</div>' +
-      '<h3 class="sh">أقصى نسبة غيوم في المشهد</h3><div class="chips">' + chips(ST_CLOUDS, c, 'fc') + '</div>' +
-      '<p class="note">يمر القمر فوق المنطقة كل 5 أيام تقريباً. الفترات الطويلة تعطي صوراً أكثر للمقارنة والسلسلة الزمنية.</p>' +
+      (sar ? '<p class="note">صور الرادار لا تحجبها الغيوم، فكلها تظهر. يمر قمرا Sentinel-1C وSentinel-1D فوق معظم سوريا كل يوم إلى ثلاثة أيام من مسارات مختلفة.</p>'
+        : '<h3 class="sh">أقصى نسبة غيوم في المشهد</h3><div class="chips">' + chips(ST_CLOUDS, c, 'fc') + '</div>' +
+      '<p class="note">يمر القمر فوق المنطقة كل 5 أيام تقريباً. الفترات الطويلة تعطي صوراً أكثر للمقارنة والسلسلة الزمنية.</p>') +
       '<button class="btn" style="width:100%" data-act="fGo">ابحث</button>', {
       fm: b => { m = +b.dataset.v; mark('fm', m); },
       fc: b => { c = +b.dataset.v; mark('fc', c); },
@@ -2269,9 +2681,16 @@
       await add(st.cmpRes.cb, 'layers/b.png', st.cmpRes.v.name + ' ' + st.cmpRes.b.date, st.cmpRes.v.what, false);
     } else if (st.tool === 'cmp' && st.cmpRes) await add(st.cmpRes.canvas, 'layers/change.png', 'تغيّر ' + st.cmpRes.v.abbr + ' من ' + st.cmpRes.older.date + ' إلى ' + st.cmpRes.newer.date, 'الأحمر انخفاض والأخضر ارتفاع', true);
     else if (st.tool === 'cls' && st.cls && st.cls.sc === sc) await add(st.cls.canvas, 'layers/classes.png', (st.cls.mode === 'zones' ? 'مناطق ' + st.cls.v.abbr + ' (' + st.cls.k + ')' : 'تصنيف تلقائي ' + st.cls.k + ' فئات') + ' · ' + sc.date, st.cls.classes.map(c => c.label).join(' · '), true);
+    else if (st.tool === 'water' && st.water && st.water.sc === sc) await add(st.water.canvas, 'layers/water.png', st.water.mode === 'flood' ? 'الفيضان من ' + st.water.older.date + ' إلى ' + st.water.newer.date : 'الماء بالرادار · ' + sc.date,
+      st.water.mode === 'flood' ? 'الأزرق ماء دائم، والأحمر أرض غمرها الماء، والأصفر ماء انحسر' : 'الأزرق ماء', true);
+    else if (st.tool === 'sea' && st.sea && st.sea.sc === sc) await add(st.sea.canvas, 'layers/sea.png', 'السفن والبقع الداكنة · ' + sc.date, 'الدوائر الصفراء سفن محتملة، والبنفسجي بقع داكنة قد تكون تسرّب نفط', true);
     else if (st.layer) await add(st.layer.canvas, 'layers/view.png', st.layer.v.name + ' (' + st.layer.v.abbr + ') · ' + sc.date, st.layer.v.what, true);
-    const kml = NC.buildKML({ name: 'المهندس نرسيس — استوديو الأقمار ' + sideLabel(an.side), description: llText(an.center) + ' · صورة Sentinel-2 بتاريخ ' + sc.date + ' · يحتوي بيانات Copernicus Sentinel معدّلة', overlays,
-      placemarks: [{ name: 'مركز المربع', lat: an.center.lat, lng: an.center.lng, color: 'yellow' }], lines: st.field ? [{ name: 'الحقل · ' + fieldArea(st.field.area), points: st.field.pts, closed: true }] : [] });
+    const sea = st.tool === 'sea' && st.sea && st.sea.sc === sc ? st.sea : null;
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — استوديو الأقمار ' + sideLabel(an.side),
+      description: llText(an.center) + (sc.sar ? ' · صورة رادار Sentinel-1 بتاريخ ' + sc.dt.slice(0, 16).replace('T', ' ') + ' UTC، مسار ' + orbitTag(sc) + ' · يحتوي بيانات Copernicus Sentinel معدّلة، عبر Microsoft Planetary Computer' : ' · صورة Sentinel-2 بتاريخ ' + sc.date + ' · يحتوي بيانات Copernicus Sentinel معدّلة'), overlays,
+      placemarks: [{ name: 'مركز المربع', lat: an.center.lat, lng: an.center.lng, color: 'yellow' }].concat(sea ? sea.ships.map((x, j) => ({ name: 'سفينة محتملة ' + (j + 1) + ' · نحو ' + Math.round(x.len) + ' م', lat: x.ll.lat, lng: x.ll.lng, color: 'red' }))
+        .concat(sea.spots.map((x, j) => ({ name: 'بقعة داكنة ' + (j + 1) + ' · ' + areaText(x.ha * 1e4), lat: x.ll.lat, lng: x.ll.lng, color: 'blue' }))) : []),
+      lines: st.field ? [{ name: 'الحقل · ' + fieldArea(st.field.area), points: st.field.pts, closed: true }] : [] });
     files.unshift({ name: 'doc.kml', data: enc(kml) });
     saveFile(kmzBlob(files), 'narsis-studio-' + stamp() + '.kmz');
   }
@@ -2282,6 +2701,7 @@
     let data, name;
     if (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'diff') { data = st.cmpRes.values; name = 'change-' + st.cmpRes.v.id + '-' + st.cmpRes.older.date + '-' + st.cmpRes.newer.date; }
     else if (st.tool === 'cls' && st.cls && st.cls.sc === sc) { data = Float32Array.from(st.cls.labels, (l, i) => l === 255 ? NaN : st.cls.classes.findIndex(c => c.i === l) + 1); name = 'classes-' + sc.date; }
+    else if (st.tool === 'water' && st.water && st.water.sc === sc) { data = Float32Array.from(st.water.labels, l => l === 255 ? NaN : l); name = (st.water.mode === 'flood' ? 'flood-' + st.water.older.date + '-' + st.water.newer.date : 'water-' + sc.date); }
     else if (st.layer && st.layer.values) { data = st.layer.values; name = st.layer.v.id + '-' + sc.date; }
     if (!data) return;
     const tif = NC.writeGeoTIFF({ w: N, h: N, data, x0: m.x0, y0: m.y0, px: (m.x1 - m.x0) / N, py: (m.y0 - m.y1) / N, epsg: 3857 });
@@ -2466,7 +2886,7 @@
       stTl: stTimelapse,
       stTlSave: () => { const t = A.st.tl; if (t && t.blob) saveFile(t.blob, 'narsis-timelapse-' + stamp() + '.gif'); },
       st3d: open3D,
-      tsPick: () => { const i = A.st.scenes.findIndex(s => s.date === b.dataset.d); if (i >= 0) stSelect(i); },
+      tsPick: () => { const i = A.st.scenes.findIndex(s => s.dt === b.dataset.d); if (i >= 0) stSelect(i); },
       stK: () => { A.st.k = +b.dataset.k; renderAnalysisPanel(); },
       stClsMode: () => { A.st.clsMode = b.dataset.m === 'zones' ? 'zones' : 'kmeans'; renderAnalysisPanel(); },
       stZm: () => { A.st.zMethod = b.dataset.m === 'eq' ? 'eq' : 'q'; renderAnalysisPanel(); },
@@ -2474,7 +2894,20 @@
       stCls: stClassify,
       stKmz: stExportKMZ,
       stTif: stExportTIF,
-      stCsv: stExportCSV
+      stCsv: stExportCSV,
+      stSrc: () => stSetSrc(b.dataset.s === 's1' ? 's1' : 's2'),
+      stWb: () => { A.st.wbefore = +b.dataset.i < 0 ? null : +b.dataset.i; stWater(); },
+      stSpk: () => { const st = A.st; st.speckle = !st.speckle; store.set('stSpeckle', st.speckle); st.layer = st.cmpRes = st.water = st.sea = null; st.ts = st.ts && st.ts.running ? st.ts : null; stRender(); },
+      seaGo: () => {
+        const S = A.st.sea, x = S && (b.dataset.k === 'ship' ? S.ships : S.spots)[+b.dataset.i];
+        if (!x) return;
+        panelMin = true; renderAnalysisPanel();
+        map.setView([x.ll.lat, x.ll.lng], Math.max(map.getZoom(), 15));
+        if (x.mk && x.mk.openPopup) x.mk.openPopup();
+      },
+      seaCsv: stSeaCSV,
+      stNext: openNextPasses,
+      stUses: openUses
     };
     if (acts[act]) acts[act]();
   });
@@ -2684,6 +3117,7 @@
       (importLayer.getLayers().length ? '<button class="item" data-act="clr"><span class="nm">إزالة الملفات المستوردة</span></button>' : '') +
       '<button class="item" data-act="exp"' + (places.length ? '' : ' disabled') + '><span class="nm">تصدير كل مواقعي (KMZ)<small>' + places.length + ' موقع محفوظ</small></span></button>' +
       install +
+      '<button class="item" data-act="uses"><span class="nm">الرادار والاستخدامات<small>الفيضانات، السفن، البنية التحتية، الحرائق، ومواعيد الصور القادمة</small></span></button>' +
       '<button class="item" data-act="guide"><span class="nm">طريقة الاستخدام</span></button>' +
       '<button class="item" data-act="help"><span class="nm">شرح طبقات التحليل والوضع الجيولوجي</span></button>' +
       '<button class="item" data-act="about"><span class="nm">عن التطبيق ومصادر البيانات</span></button></div>',
@@ -2692,6 +3126,7 @@
         clr: () => { importLayer.clearLayers(); $('#fabKmz').hidden = true; closeSheet(); toast('أُزيلت الملفات المستوردة'); },
         exp: () => { exportPlaces(); closeSheet(); },
         install: () => { const p = deferredPrompt; deferredPrompt = null; closeSheet(); if (p) p.prompt(); },
+        uses: openUses,
         guide: () => openGuide(false),
         help: openLayersHelp,
         about: openAbout
@@ -2729,6 +3164,7 @@
       '<li>الارتفاعات: Terrain Tiles على AWS Open Data (من Mapzen، تجمع SRTM وغيرها)، بدقة نحو 30 م في معظم المناطق.</li>' +
       '<li>مؤشرا NDVI والرطوبة والطبقات الجيولوجية واستوديو الأقمار: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
       '<li>طرق الحساب الجيولوجي: نسب Sentinel-2 التي اقترحها van der Meer وزملاؤه (2014)، وتقنية Crosta لاختيار المكونات الرئيسية (Crósta وMoore 1989، Loughlin 1991)، وطريقة «الملء والطرح» لكشف المنخفضات المغلقة من نموذج الارتفاع.</li>' +
+      '<li>صور الرادار: Sentinel-1 GRD من برنامج كوبرنيكوس الأوروبي (ESA)، عبر فهرس Microsoft Planetary Computer وخادم بياناته الذي يُسقط الصور على مربعك.</li>' +
       '<li>البحث بالأسماء: Nominatim من OpenStreetMap.</li>' +
       '<li>الأمطار والحرارة في السلسلة الزمنية: أرشيف <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (ترخيص CC BY 4.0)، وهو تقدير من نماذج الطقس للمنطقة لا قياس محطة في أرضك.</li>' +
       '<li>مكتبة الخرائط: Leaflet.</li></ul>' +
