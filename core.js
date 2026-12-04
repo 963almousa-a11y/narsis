@@ -690,18 +690,23 @@
     const d0 = dvOf(head), bom = d0.getUint16(0, false);
     if (bom !== 0x4949 && bom !== 0x4D4D) throw new Error('ليس ملف TIFF');
     const le = bom === 0x4949, big = d0.getUint16(2, le) === 43;
-    const ifd = big ? Number(d0.getBigUint64(8, le)) : d0.getUint32(4, le);
-    const cnt = dvOf(await get(ifd, big ? 8 : 2));
-    const n = big ? Number(cnt.getBigUint64(0, le)) : cnt.getUint16(0, le);
-    const es = big ? 20 : 12, ents = await get(ifd + (big ? 8 : 2), n * es), ed = dvOf(ents), tags = {};
-    for (let i = 0; i < n; i++) {
-      const p = i * es, tag = ed.getUint16(p, le), type = ed.getUint16(p + 2, le);
-      const count = big ? Number(ed.getBigUint64(p + 4, le)) : ed.getUint32(p + 4, le);
-      const size = (TYPE_SIZE[type] || 1) * count, inl = big ? 8 : 4, vo = p + (big ? 12 : 8);
-      const bytes = size <= inl ? ents.subarray(vo, vo + size)
-        : await get(big ? Number(ed.getBigUint64(vo, le)) : ed.getUint32(vo, le), size);
-      tags[tag] = decodeValues(bytes, type, count, le);
+    // يقرأ دليل صورة (IFD) واحداً ويعيد وسومه وموضع الدليل التالي
+    async function ifdAt(ifd) {
+      const cnt = dvOf(await get(ifd, big ? 8 : 2));
+      const n = big ? Number(cnt.getBigUint64(0, le)) : cnt.getUint16(0, le);
+      const es = big ? 20 : 12, ents = await get(ifd + (big ? 8 : 2), n * es + (big ? 8 : 4)), ed = dvOf(ents), tags = {};
+      for (let i = 0; i < n; i++) {
+        const p = i * es, tag = ed.getUint16(p, le), type = ed.getUint16(p + 2, le);
+        const count = big ? Number(ed.getBigUint64(p + 4, le)) : ed.getUint32(p + 4, le);
+        const size = (TYPE_SIZE[type] || 1) * count, inl = big ? 8 : 4, vo = p + (big ? 12 : 8);
+        const bytes = size <= inl ? ents.subarray(vo, vo + size)
+          : await get(big ? Number(ed.getBigUint64(vo, le)) : ed.getUint32(vo, le), size);
+        tags[tag] = decodeValues(bytes, type, count, le);
+      }
+      const np = n * es;
+      return { tags, next: big ? Number(ed.getBigUint64(np, le)) : ed.getUint32(np, le) };
     }
+    const first = await ifdAt(big ? Number(d0.getBigUint64(8, le)) : d0.getUint32(4, le)), tags = first.tags;
     const one = (t, d) => tags[t] ? tags[t][0] : d;
     const T = {
       le, big, tags,
@@ -726,7 +731,30 @@
     T.geo = sx ? { x0, y0, sx, sy } : null;
     T.epsg = epsg;
     T.nodata = tags[42113] ? parseFloat(tags[42113]) : null;
+    // المستويات المصغرة (overviews) داخل ملف COG: تُقرأ للمساحات الكبيرة بدل الدقة الكاملة
+    T.ovr = [];
+    let next = first.next, guard = 0;
+    while (next && guard++ < 12 && T.geo) {
+      let r;
+      try { r = await ifdAt(next); } catch (e) { break; }
+      const t = r.tags, o1 = (k, d) => t[k] ? t[k][0] : d, sub = o1(254, 0), w = o1(256), h = o1(257);
+      if ((sub & 1) && !(sub & 4) && t[322] && t[324] && o1(277, 1) === 1 && w && h && w < T.width) {
+        T.ovr.push({
+          le, big, tags: t, width: w, height: h, bps: o1(258, T.bps), compression: o1(259, T.compression), spp: 1,
+          predictor: o1(317, 1), sampleFormat: o1(339, T.sampleFormat), tileW: o1(322), tileH: o1(323), offsets: t[324], counts: t[325],
+          geo: { x0: T.geo.x0, y0: T.geo.y0, sx: T.geo.sx * T.width / w, sy: T.geo.sy * T.height / h }, epsg, nodata: T.nodata
+        });
+      }
+      next = r.next;
+    }
+    T.ovr.sort((p, q) => q.width - p.width);
     return T;
+  }
+  /** أخشن مستوى دقته (حجم بكسله) لا تتجاوز حجم خلية الشبكة، حتى لا نُنزّل تفاصيل لن تظهر */
+  function tiffLevel(T, cell) {
+    let best = T;
+    if (cell && T.geo && T.ovr) for (const o of T.ovr) if (o.geo.sx <= cell * 1.05 && o.geo.sx > best.geo.sx) best = o;
+    return best;
   }
 
   /** فك ضغط LZW بصيغة TIFF (MSB أولاً مع التغيير المبكر لعرض الرمز) */
@@ -1231,61 +1259,107 @@
 
   const S2_COMBOS = [
     { id: 'natural', name: 'ألوان طبيعية', bands: ['B4', 'B3', 'B2'], what: 'كما تراه العين تقريباً.' },
+    { id: 'natural_atm', name: 'طبيعية بلا ضباب', bands: ['B12', 'B8', 'B3'], what: 'ألوان قريبة من الطبيعية مع تقليل أثر الضباب والغبار في الجو.' },
     { id: 'false', name: 'ألوان كاذبة للنبات', bands: ['B8', 'B4', 'B3'], what: 'النبات الحي أحمر ساطع، والمباني زرقاء رمادية، والماء داكن.' },
+    { id: 'healthy', name: 'النبات الصحي', bands: ['B8', 'B11', 'B2'], what: 'النبات النشيط أخضر برتقالي زاهٍ، والنبات المجهَد أو الجاف باهت.' },
+    { id: 'veg_anal', name: 'تحليل النبات', bands: ['B11', 'B8', 'B4'], what: 'يميّز أنواع الغطاء النباتي ودرجات كثافته بتباين واضح.' },
     { id: 'agri', name: 'زراعة', bands: ['B11', 'B8', 'B2'], what: 'المحاصيل الصحية خضراء زاهية، والتربة العارية بنية أو بنفسجية.' },
     { id: 'swir', name: 'الأشعة القصيرة', bands: ['B12', 'B8A', 'B4'], what: 'يُظهر الرطوبة: النبات أخضر، والتربة الجافة بنية، والماء أسود.' },
     { id: 'geology', name: 'جيولوجيا', bands: ['B12', 'B11', 'B2'], what: 'يبرز اختلاف الصخور والتربة في الأراضي الجرداء.' },
     { id: 'urban', name: 'المدن', bands: ['B12', 'B11', 'B4'], what: 'المناطق المبنية والطرق بألوان بنفسجية ورمادية واضحة.' },
     { id: 'landwater', name: 'أرض وماء', bands: ['B8', 'B11', 'B4'], what: 'يفصل اليابسة عن الماء بوضوح، ويُظهر حدود البرك والسدود.' },
-    { id: 'atmo', name: 'اختراق الضباب', bands: ['B12', 'B11', 'B8A'], what: 'يرى عبر الدخان والضباب الخفيف، والحرائق النشطة فيه ساطعة.' }
+    { id: 'atmo', name: 'اختراق الضباب', bands: ['B12', 'B11', 'B8A'], what: 'يرى عبر الدخان والضباب الخفيف، والحرائق النشطة فيه ساطعة.' },
+    { id: 'bathy', name: 'الأعماق الضحلة', bands: ['B4', 'B3', 'B1'], what: 'يُبرز قاع المياه الضحلة الصافية والرواسب العالقة. القناة B1 دقتها 60 م.' }
   ];
+  // تصنيف المساحة حسب عتبات معروفة (تقريبية) لبعض المؤشرات
+  const CLS_VEG = [
+    { max: 0, c: [80, 120, 175], label: 'ماء أو سطح مبلل' }, { max: 0.1, c: [150, 112, 78], label: 'صخر أو تربة عارية' },
+    { max: 0.2, c: [205, 172, 112], label: 'نبات نادر' }, { max: 0.4, c: [222, 214, 120], label: 'نبات خفيف أو متوسط' },
+    { max: 0.6, c: [104, 174, 72], label: 'نبات جيد' }, { max: Infinity, c: [24, 112, 46], label: 'نبات كثيف وصحي' }];
+  const CLS_WATER = [{ max: 0, c: [196, 170, 120], label: 'يابسة' }, { max: Infinity, c: [40, 110, 200], label: 'ماء غالباً' }];
+  const CLS_SNOW = [{ max: 0.4, c: [150, 130, 110], label: 'بلا ثلج' }, { max: Infinity, c: [235, 245, 255], label: 'ثلج أو جليد غالباً' }];
+  const CLS_MOIST = [
+    { max: -0.2, c: [150, 82, 40], label: 'جاف جداً أو تربة عارية' }, { max: 0, c: [214, 160, 92], label: 'إجهاد مائي' },
+    { max: 0.2, c: [226, 222, 168], label: 'رطوبة متوسطة' }, { max: 0.4, c: [92, 170, 205], label: 'رطب' }, { max: Infinity, c: [28, 78, 170], label: 'رطب جداً' }];
   // كل مؤشر معادلة نصية تُحسب بالمفسّر نفسه الذي تُحسب به المعادلات الخاصة
   const S2_INDICES = [
-    { id: 'ndvi', abbr: 'NDVI', g: 'veg', name: 'كثافة النبات', f: '(B8-B4)/(B8+B4)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+    { id: 'ndvi', abbr: 'NDVI', g: 'veg', name: 'كثافة النبات', f: '(B8-B4)/(B8+B4)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd', cls: CLS_VEG,
       what: 'أشهر مؤشر للنبات: فوق 0.5 نبات كثيف، وقرب الصفر تربة أو صخر، وتحت الصفر ماء.' },
-    { id: 'evi', abbr: 'EVI', g: 'veg', name: 'النبات المحسّن', f: '2.5*(B8-B4)/(B8+6*B4-7.5*B2+1)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+    { id: 'evi', abbr: 'EVI', g: 'veg', name: 'النبات المحسّن', f: '2.5*(B8-B4)/(B8+6*B4-7.5*B2+1)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd', cls: CLS_VEG,
       what: 'مثل NDVI لكنه لا يتشبع فوق النبات الكثيف، ويقل فيه أثر الغلاف الجوي.' },
-    { id: 'savi', abbr: 'SAVI', g: 'veg', name: 'النبات مع تصحيح التربة', f: '1.5*(B8-B4)/(B8+B4+0.5)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+    { id: 'savi', abbr: 'SAVI', g: 'veg', name: 'النبات مع تصحيح التربة', f: '1.5*(B8-B4)/(B8+B4+0.5)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd', cls: CLS_VEG,
       what: 'أنسب من NDVI حين يكون النبات متفرقاً والتربة ظاهرة، كالمراعي والبادية.' },
-    { id: 'msavi', abbr: 'MSAVI', g: 'veg', name: 'النبات المتفرق', f: '(2*B8+1-sqrt((2*B8+1)^2-8*(B8-B4)))/2', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+    { id: 'msavi', abbr: 'MSAVI', g: 'veg', name: 'النبات المتفرق', f: '(2*B8+1-sqrt((2*B8+1)^2-8*(B8-B4)))/2', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd', cls: CLS_VEG,
       what: 'يضبط تصحيح التربة تلقائياً، ويناسب بدايات نمو المحاصيل.' },
+    { id: 'arvi', abbr: 'ARVI', g: 'veg', name: 'النبات المقاوم للغبار', f: '(B8-(2*B4-B2))/(B8+(2*B4-B2))', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd', cls: CLS_VEG,
+      what: 'مثل NDVI لكنه يصحّح أثر الغبار والضباب بالقناة الزرقاء، فيناسب الأجواء المغبرة.' },
     { id: 'gndvi', abbr: 'GNDVI', g: 'veg', name: 'الكلوروفيل', f: '(B8-B3)/(B8+B3)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
       what: 'أحسّ من NDVI بتركيز الكلوروفيل، ويفيد في متابعة التسميد في مراحل النمو المتقدمة.' },
+    { id: 'gci', abbr: 'GCI', g: 'veg', name: 'الكلوروفيل الأخضر', f: 'B8/B3-1', lo: 0, hi: 8, ramp: 'ndvi', kind: 'ratio',
+      what: 'يقدّر كمية الكلوروفيل في الأوراق، ويساعد على تقدير حاجة المحصول للنيتروجين.' },
     { id: 'ndre', abbr: 'NDRE', g: 'veg', name: 'الحافة الحمراء', f: '(B8A-B5)/(B8A+B5)', lo: -0.1, hi: 0.7, ramp: 'ndvi', kind: 'nd',
       what: 'يقيس صحة النبات بقنوات الحافة الحمراء، ويكشف الإجهاد مبكراً في المحاصيل الكثيفة. دقته 20 م.' },
-    { id: 'cire', abbr: 'CIre', g: 'veg', name: 'مؤشر الكلوروفيل', f: 'B7/B5-1', lo: 0, hi: 5, ramp: 'ndvi', kind: 'ratio',
+    { id: 'cire', abbr: 'CIre', g: 'veg', name: 'الكلوروفيل بالحافة الحمراء', f: 'B7/B5-1', lo: 0, hi: 5, ramp: 'ndvi', kind: 'ratio',
       what: 'يرتبط بكمية الكلوروفيل في الأوراق؛ القيم الأعلى نبات أكثر خضرة. دقته 20 م.' },
-    { id: 'ndmi', abbr: 'NDMI', g: 'water', name: 'رطوبة النبات', f: '(B8A-B11)/(B8A+B11)', lo: -0.6, hi: 0.6, ramp: 'water', kind: 'nd',
-      what: 'يقيس الماء داخل أوراق النبات: القيم المنخفضة نبات عطِش أو تربة جافة. دقته 20 م.' },
-    { id: 'ndwi', abbr: 'NDWI', g: 'water', name: 'المسطحات المائية', f: '(B3-B8)/(B3+B8)', lo: -0.8, hi: 0.6, ramp: 'water', kind: 'nd',
+    { id: 'sipi', abbr: 'SIPI', g: 'veg', name: 'إجهاد النبات', f: '(B8-B2)/(B8-B4)', lo: 0.8, hi: 1.8, ramp: 'rainbow', kind: 'ratio',
+      what: 'نسبة الصبغات الصفراء إلى الكلوروفيل: ارتفاعه علامة إجهاد أو بداية اصفرار. يُقرأ فوق النبات فقط.' },
+    { id: 'psri', abbr: 'PSRI', g: 'veg', name: 'شيخوخة النبات', f: '(B4-B2)/B6', lo: -0.2, hi: 0.4, ramp: 'rainbow', kind: 'nd',
+      what: 'يرتفع مع اصفرار الأوراق ونضج المحصول، فيفيد في تقدير موعد الحصاد.' },
+    { id: 'vari', abbr: 'VARI', g: 'veg', name: 'الخضرة بالألوان المرئية', f: '(B3-B4)/(B3+B4-B2)', lo: -0.4, hi: 0.4, ramp: 'ndvi', kind: 'nd',
+      what: 'يقدّر الخضرة من الألوان المرئية فقط، ويقل فيه أثر الغلاف الجوي.' },
+    { id: 'ndwi', abbr: 'NDWI', g: 'water', name: 'المسطحات المائية', f: '(B3-B8)/(B3+B8)', lo: -0.8, hi: 0.6, ramp: 'water', kind: 'nd', cls: CLS_WATER,
       what: 'يُبرز الماء المكشوف: فوق الصفر غالباً ماء، كالبرك والسدود والأنهار.' },
-    { id: 'mndwi', abbr: 'MNDWI', g: 'water', name: 'الماء المعدّل', f: '(B3-B11)/(B3+B11)', lo: -0.8, hi: 0.8, ramp: 'water', kind: 'nd',
-      what: 'أدق من NDWI في فصل الماء عن المباني، ويُبرز الثلج أيضاً.' },
+    { id: 'mndwi', abbr: 'MNDWI', g: 'water', name: 'الماء المعدّل', f: '(B3-B11)/(B3+B11)', lo: -0.8, hi: 0.8, ramp: 'water', kind: 'nd', cls: CLS_WATER,
+      what: 'أدق من NDWI في فصل الماء عن المباني.' },
+    { id: 'awei', abbr: 'AWEI', g: 'water', name: 'استخراج الماء', f: '4*(B3-B11)-(0.25*B8+2.75*B12)', lo: -1.2, hi: 0.6, ramp: 'water', kind: 'nd', cls: CLS_WATER,
+      what: 'مؤشر استخراج الماء الآلي: فوق الصفر ماء، ويقلل الخلط مع الظلال والمباني الداكنة.' },
+    { id: 'ndmi', abbr: 'NDMI', g: 'water', name: 'رطوبة النبات', f: '(B8A-B11)/(B8A+B11)', lo: -0.6, hi: 0.6, ramp: 'water', kind: 'nd', cls: CLS_MOIST,
+      what: 'يقيس الماء داخل أوراق النبات: القيم المنخفضة نبات عطِش أو تربة جافة. دقته 20 م.' },
     { id: 'ndci', abbr: 'NDCI', g: 'water', name: 'الطحالب في الماء', f: '(B5-B4)/(B5+B4)', lo: -0.2, hi: 0.4, ramp: 'rainbow', kind: 'nd',
       what: 'للمسطحات المائية فقط: يرتفع مع الكلوروفيل والطحالب في الماء.' },
-    { id: 'nbr', abbr: 'NBR', g: 'land', name: 'آثار الحرائق', f: '(B8-B12)/(B8+B12)', lo: -0.5, hi: 1, ramp: 'ndvi', kind: 'nd',
+    { id: 'turb', abbr: 'NDTI-W', g: 'water', name: 'عكارة الماء', f: '(B4-B3)/(B4+B3)', lo: -0.3, hi: 0.3, ramp: 'rainbow', kind: 'nd',
+      what: 'للمسطحات المائية فقط: يرتفع مع العكارة والطين العالق في الماء.' },
+    { id: 'ndsi', abbr: 'NDSI', g: 'water', name: 'الثلج', f: '(B3-B11)/(B3+B11)', lo: -0.5, hi: 1, ramp: 'snow', kind: 'nd', cls: CLS_SNOW,
+      what: 'فوق 0.4 غالباً ثلج أو جليد، كما فوق جبل الشيخ في الشتاء. معادلته نفس MNDWI لكن تفسيره مختلف.' },
+    { id: 'nbr', abbr: 'NBR', g: 'fire', name: 'آثار الحرائق', f: '(B8-B12)/(B8+B12)', lo: -0.5, hi: 1, ramp: 'ndvi', kind: 'nd',
       what: 'تنخفض قيمته بشدة في الأرض المحروقة؛ قارن تاريخين قبل الحريق وبعده لقياس شدته.' },
-    { id: 'ndbi', abbr: 'NDBI', g: 'land', name: 'المناطق المبنية', f: '(B11-B8)/(B11+B8)', lo: -0.5, hi: 0.4, ramp: 'rainbow', kind: 'nd',
+    { id: 'bai', abbr: 'BAI', g: 'fire', name: 'المساحة المحروقة', f: '1/((0.1-B4)^2+(0.06-B8)^2)', ramp: 'fire', kind: 'ratio',
+      what: 'يرتفع بشدة فوق الرماد والفحم بعد الحريق، وتبقى قيمته منخفضة فوق النبات والتربة.' },
+    { id: 'mirbi', abbr: 'MIRBI', g: 'fire', name: 'الحريق بالأشعة القصيرة', f: '10*B12-9.8*B11+2', ramp: 'fire', kind: 'ratio',
+      what: 'يميّز الأرض المحروقة حديثاً بالأشعة القصيرة، وهو أقل تأثراً بالدخان.' },
+    { id: 'ndbi', abbr: 'NDBI', g: 'urban', name: 'المناطق المبنية', f: '(B11-B8)/(B11+B8)', lo: -0.5, hi: 0.4, ramp: 'rainbow', kind: 'nd',
       what: 'يرتفع فوق المباني والطرق والتربة الجافة، وينخفض فوق النبات والماء.' },
-    { id: 'bsi', abbr: 'BSI', g: 'land', name: 'التربة العارية', f: '((B11+B4)-(B8+B2))/((B11+B4)+(B8+B2))', lo: -0.4, hi: 0.4, ramp: 'soil', kind: 'nd',
+    { id: 'ui', abbr: 'UI', g: 'urban', name: 'المؤشر الحضري', f: '(B12-B8)/(B12+B8)', lo: -0.6, hi: 0.3, ramp: 'rainbow', kind: 'nd',
+      what: 'يرتفع فوق المناطق المبنية والأسطح الصلبة، ويفصلها عن النبات.' },
+    { id: 'bu', abbr: 'BU', g: 'urban', name: 'المساحات المبنية', f: '(B11-B8)/(B11+B8)-(B8-B4)/(B8+B4)', lo: -1, hi: 0.5, ramp: 'rainbow', kind: 'nd',
+      what: 'الفرق بين NDBI وNDVI: يُبرز المباني أوضح من كل منهما وحده.' },
+    { id: 'bsi', abbr: 'BSI', g: 'soil', name: 'التربة العارية', f: '((B11+B4)-(B8+B2))/((B11+B4)+(B8+B2))', lo: -0.4, hi: 0.4, ramp: 'soil', kind: 'nd',
       what: 'يُبرز التربة المكشوفة والحقول المحروثة؛ القيم السالبة نبات.' },
-    { id: 'ndti', abbr: 'NDTI', g: 'land', name: 'بقايا المحاصيل', f: '(B11-B12)/(B11+B12)', lo: -0.1, hi: 0.3, ramp: 'rainbow', kind: 'nd',
+    { id: 'ndti', abbr: 'NDTI', g: 'soil', name: 'بقايا المحاصيل', f: '(B11-B12)/(B11+B12)', lo: -0.1, hi: 0.3, ramp: 'rainbow', kind: 'nd',
       what: 'يرتفع حيث تبقى بقايا المحاصيل على سطح الحقل بعد الحصاد.' },
+    { id: 'si', abbr: 'SI', g: 'soil', name: 'ملوحة التربة', f: 'sqrt(B2*B4)', ramp: 'rainbow', kind: 'ratio',
+      what: 'مؤشر تقريبي للتربة المالحة والقشور البيضاء كما في السبخات. الأسطح الفاتحة الأخرى ترفعه أيضاً، فتحقق ميدانياً.' },
     { id: 'iron', abbr: '4/2', g: 'geo', name: 'أكاسيد الحديد', f: 'B4/B2', ramp: 'rainbow', kind: 'ratio',
       what: 'ترتفع فوق الصخور والتربة الغنية بأكاسيد الحديد، وكذلك فوق التربة الحمراء والطوب.' },
+    { id: 'ferric3', abbr: '4/3', g: 'geo', name: 'الحديد الثلاثي', f: 'B4/B3', ramp: 'rainbow', kind: 'ratio',
+      what: 'من نسب Sentinel-2 الجيولوجية للحديد الثلاثي في التربة والصخور.' },
     { id: 'ferric', abbr: '11/8', g: 'geo', name: 'أكاسيد الحديديك', f: 'B11/B8', ramp: 'rainbow', kind: 'ratio',
       what: 'من نسب Sentinel-2 الجيولوجية لأكاسيد الحديديك، وتتأثر بالرطوبة والنبات الجاف.' },
     { id: 'ferrous', abbr: 'Fe2', g: 'geo', name: 'الحديدوز', f: 'B12/B8+B3/B4', ramp: 'rainbow', kind: 'ratio',
       what: 'يرتفع فوق الصخور الداكنة الغنية بالحديد كالبازلت، فهو مؤشر لنوع الصخر.' },
+    { id: 'fesil', abbr: '12/11', g: 'geo', name: 'سيليكات الحديدوز', f: 'B12/B11', ramp: 'rainbow', kind: 'ratio',
+      what: 'من نسب Sentinel-2 الجيولوجية لمعادن مثل البيوتيت والكلوريت والأمفيبول.' },
     { id: 'gossan', abbr: '11/4', g: 'geo', name: 'القبعة الحديدية', f: 'B11/B4', ramp: 'rainbow', kind: 'ratio',
       what: 'ترتفع فوق القبعات الحديدية الصدئة، وكذلك فوق التربة الحمراء والصخور الرسوبية الحديدية.' },
     { id: 'clay', abbr: '11/12', g: 'geo', name: 'معادن الطين', f: 'B11/B12', ramp: 'rainbow', kind: 'ratio',
       what: 'ترتفع فوق معادن الطين والهيدروكسيل، وكذلك فوق الجبس والأتربة الطينية العادية.' }
   ];
-  const INDEX_GROUPS = [['veg', 'النبات'], ['water', 'الماء والرطوبة'], ['land', 'التربة والمدن والحرائق'], ['geo', 'الجيولوجيا']];
+  const INDEX_GROUPS = [['veg', 'الزراعة والنبات'], ['water', 'الماء والثلج'], ['fire', 'الحرائق'], ['urban', 'المدن والبنية'], ['soil', 'التربة'], ['geo', 'الجيولوجيا']];
   const RAMP_SOIL = ramp([[0, 30, 110, 50], [0.45, 200, 210, 150], [0.55, 236, 222, 170], [1, 150, 78, 30]]);
   const RAMP_DIVERGE = ramp([[0, 190, 25, 30], [0.25, 240, 130, 90], [0.5, 238, 238, 232], [0.75, 110, 190, 110], [1, 20, 120, 50]]);
-  const RAMPS = { ndvi: RAMP_NDVI, water: RAMP_NDWI, rainbow: RAMP_RAINBOW, soil: RAMP_SOIL, diverge: RAMP_DIVERGE };
+  const RAMP_FIRE = ramp([[0, 40, 90, 50], [0.3, 230, 220, 150], [0.6, 240, 140, 40], [0.85, 200, 40, 25], [1, 90, 10, 10]]);
+  const RAMP_SNOW = ramp([[0, 110, 80, 50], [0.45, 190, 175, 150], [0.6, 150, 200, 235], [1, 255, 255, 255]]);
+  const RAMPS = { ndvi: RAMP_NDVI, water: RAMP_NDWI, rainbow: RAMP_RAINBOW, soil: RAMP_SOIL, diverge: RAMP_DIVERGE, fire: RAMP_FIRE, snow: RAMP_SNOW };
 
   /** مفسّر معادلات آمن (بلا eval): أرقام، قنوات B1…B12 وB8A، + − × ÷ ^، أقواس، sqrt abs log exp min max */
   const FNS = { sqrt: [1, Math.sqrt], abs: [1, Math.abs], log: [1, Math.log], exp: [1, Math.exp], min: [2, Math.min], max: [2, Math.max] };
@@ -1392,9 +1466,66 @@
   function summarize(vals) {
     const s = validSorted(vals), n = s.length;
     if (!n) return { n: 0 };
-    let sum = 0;
-    for (let i = 0; i < n; i++) sum += s[i];
-    return { n, mean: sum / n, p2: quant(s, 0.02), p50: quant(s, 0.5), p98: quant(s, 0.98), min: s[0], max: s[n - 1] };
+    let sum = 0, sq = 0;
+    for (let i = 0; i < n; i++) { sum += s[i]; sq += s[i] * s[i]; }
+    const mean = sum / n;
+    return { n, mean, sd: Math.sqrt(Math.max(sq / n - mean * mean, 0)), p2: quant(s, 0.02), p50: quant(s, 0.5), p98: quant(s, 0.98), min: s[0], max: s[n - 1] };
+  }
+  /** توزيع القيم على فئات متساوية العرض بين lo وhi (ما خارجها يُضم إلى الطرفين) */
+  function histogram(vals, lo, hi, bins) {
+    const h = new Array(bins).fill(0), w = (hi - lo) / bins;
+    for (let i = 0; i < vals.length; i++) { const v = vals[i]; if (isNaN(v)) continue; h[clamp(Math.floor((v - lo) / w), 0, bins - 1)]++; }
+    return h;
+  }
+  /** نسبة البكسلات الصالحة في كل فئة من فئات العتبات */
+  function classAreas(vals, cls) {
+    const c = new Array(cls.length).fill(0);
+    let n = 0;
+    for (let i = 0; i < vals.length; i++) { const v = vals[i]; if (isNaN(v)) continue; n++; let k = 0; while (k < cls.length - 1 && v >= cls[k].max) k++; c[k]++; }
+    return cls.map((d, k) => ({ label: d.label, c: d.c, share: n ? c[k] / n : 0, count: c[k] }));
+  }
+  /** تقسيم المؤشر إلى مناطق: كميات متساوية (مساحات متقاربة) أو فترات متساوية */
+  function zones(vals, k, method) {
+    const s = validSorted(vals), n = vals.length, labels = new Uint8Array(n).fill(255);
+    if (s.length < k * 5) return { labels, breaks: [], counts: [] };
+    const lo = quant(s, 0.01), hi = quant(s, 0.99);
+    let breaks = [], fallback = false;
+    for (let j = 1; j < k; j++) breaks.push(method === 'eq' ? lo + (hi - lo) * j / k : quant(s, j / k));
+    // حين تتكرر القيم كثيراً تتطابق حدود الكميات، فنقسم المدى بالتساوي بدلاً منها
+    const gap = Math.max(hi - lo, 1e-9) * 0.01;
+    if (method !== 'eq' && breaks.some((b, j) => b - (j ? breaks[j - 1] : s[0]) < gap)) {
+      fallback = true;
+      const a = s[0], z = s[s.length - 1];
+      breaks = Array.from({ length: k - 1 }, (_, j) => a + (z - a) * (j + 1) / k);
+    }
+    const counts = new Array(k).fill(0);
+    for (let i = 0; i < n; i++) {
+      const v = vals[i];
+      if (isNaN(v)) continue;
+      let z = 0;
+      while (z < k - 1 && v >= breaks[z]) z++;
+      labels[i] = z; counts[z]++;
+    }
+    return { labels, breaks, counts, lo: s[0], hi: s[s.length - 1], fallback };
+  }
+  /** تنعيم خريطة الفئات: كل بكسل يأخذ الفئة الأكثر بين جيرانه الثمانية ونفسه (يزيل التنقيط) */
+  function majority(labels, N, k) {
+    const out = new Uint8Array(labels), cnt = new Int32Array(k);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const p = y * N + x;
+      if (labels[p] === 255) continue;
+      cnt.fill(0);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= N || yy >= N) continue;
+        const l = labels[yy * N + xx];
+        if (l !== 255) cnt[l]++;
+      }
+      let best = labels[p];
+      for (let c = 0; c < k; c++) if (cnt[c] > cnt[best]) best = c;
+      out[p] = best;
+    }
+    return out;
   }
   /** طبقة قيم مفردة: تدرّج على مجال ثابت أو تمديد تلقائي (2%–98%)، الغيوم مخططة وما خارج الصورة شفاف */
   function layerScalar(vals, mask, N, o) {
@@ -1577,9 +1708,9 @@
   const api = {
     s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
     jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
-    S2_BANDS, S2_COMBOS, S2_INDICES, INDEX_GROUPS, RAMPS, compileFormula, s2Reflectance, maskFrom, evalFormula, summarize,
+    S2_BANDS, S2_COMBOS, S2_INDICES, INDEX_GROUPS, RAMPS, compileFormula, s2Reflectance, maskFrom, evalFormula, summarize, histogram, classAreas, zones, majority,
     layerScalar, layerRGB, changeLayer, kmeans, layerClasses, pointInGeom, boxMercator, writeGeoTIFF,
-    utmForward, utmFromEPSG, openTiff, lzwDecode, decodeTile, readWindow, utmGrid, windowFor, sampleNearest,
+    utmForward, utmFromEPSG, openTiff, tiffLevel, lzwDecode, decodeTile, readWindow, utmGrid, windowFor, sampleNearest,
     s2Indices, layerIndex, NDVI_CLASSES, NDWI_CLASSES, RAMP_NDVI, RAMP_NDWI, SCL_BAD,
     normDigits, parseLatLng, fmtDistance, fmtArea, fmtInt, cardinal, cardinalTo, cardinalShort,
     distance, bearing, pathLength, polygonArea,
