@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '1.8';
+  const VERSION = '1.9';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -236,7 +236,7 @@
     sheetActs = {};
     const c = sheetClose;
     sheetClose = null;
-    $('#crosshair').hidden = true;
+    $('#crosshair').toggleAttribute('hidden', true);
     if (c) c();
   }
   back.addEventListener('click', closeSheet);
@@ -336,14 +336,28 @@
   $('#gps').addEventListener('click', () => { if (S.me) copyText(llText(S.me)); else { S.wantLocate = true; startGPS(); } });
 
   /* ---------- البوصلة والهدف ---------- */
-  let compassOn = false, lastHdg = 0, targetLine = null;
+  let compassOn = false, lastHdg = 0, targetLine = null, targetMarker = null, upright = false, declCache = null;
+  // الانحراف المغناطيسي عند موقعك (النموذج المغناطيسي العالمي WMM2025): البوصلة تشير إلى الشمال المغناطيسي، والخريطة والاتجاهات إلى الشمال الحقيقي
+  function magDecl() {
+    const p = S.me || (() => { const c = map.getCenter(); return { lat: c.lat, lng: c.lng }; })();
+    if (!declCache || NC.distance(declCache.p, p) > 20000) {
+      const year = 2025 + (Date.now() - Date.UTC(2025, 0, 1)) / (365.2425 * 864e5);
+      declCache = { p, v: NC.magDeclination(p.lat, p.lng, 0, Math.min(Math.max(year, 2025), 2030)) };
+    }
+    return declCache.v;
+  }
   function onOri(e) {
     let h = null;
-    if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading;
-    else if ((e.absolute === true || e.type === 'deviceorientationabsolute') && e.alpha != null) h = (360 - e.alpha) % 360;
-    if (h == null) return;
     const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
-    h = (h + so + 360) % 360;
+    if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) h = (e.webkitCompassHeading + so) % 360;
+    else if ((e.absolute === true || e.type === 'deviceorientationabsolute') && e.alpha != null) {
+      // الهاتف القائم (كاميرا إلى الأمام) يُقرأ اتجاه ظهره، لأن زاوية ألفا تضطرب حين يقترب من الوضع العمودي
+      const b = Math.abs(e.beta || 0);
+      upright = upright ? b > 50 : b > 65;
+      h = NC.headingFromOrientation(e.alpha, e.beta, e.gamma, so, upright);
+    }
+    if (h == null) return;
+    h = (h + magDecl() + 720) % 360;
     if (S.heading == null) S.heading = h;
     else { const d = ((h - S.heading + 540) % 360) - 180; S.heading = (S.heading + d * 0.3 + 360) % 360; }
     const now = performance.now();
@@ -366,7 +380,8 @@
     if ('ondeviceorientationabsolute' in window) addEventListener('deviceorientationabsolute', onOri, true);
     else addEventListener('deviceorientation', onOri, true);
     compassOn = true; fabState();
-    toast('البوصلة تعمل. أبعد الهاتف عن المعادن والمغناطيس لدقة أفضل.');
+    const dv = magDecl();
+    toast('البوصلة تعمل وتشير إلى الشمال الحقيقي بعد تصحيح الانحراف المغناطيسي (' + Math.abs(dv).toFixed(1) + '° ' + (dv >= 0 ? 'شرقاً' : 'غرباً') + '). أبعد الهاتف عن المعادن والمغناطيس.', 5000);
     setTimeout(() => { if (compassOn && S.heading == null) toast('لا تصل قراءات البوصلة. حرّك الهاتف على شكل رقم 8 لمعايرتها، أو أن الجهاز بلا حساس مغناطيسي.', 6000); }, 3500);
   }
   function renderCompass() {
@@ -380,11 +395,19 @@
     } else ta.style.display = 'none';
     $('#hdg').innerHTML = h == null ? '' : '<span class="ltr">' + Math.round(h) + '°</span> ' + NC.cardinal(h);
   }
+  const targetIcon = L.divIcon({ className: '', iconSize: [34, 34], iconAnchor: [17, 17],
+    html: '<svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true"><g fill="none" stroke="#1d1606" stroke-width="6"><circle cx="17" cy="17" r="13"/><circle cx="17" cy="17" r="7"/></g>' +
+      '<g fill="none" stroke="#f2d68e" stroke-width="2.6"><circle cx="17" cy="17" r="13"/><circle cx="17" cy="17" r="7"/></g><circle cx="17" cy="17" r="2.6" fill="#f2d68e" stroke="#1d1606" stroke-width="1"/></svg>' });
   function setTarget(t) {
-    S.target = t;
+    S.target = { id: t.id, lat: +t.lat, lng: +t.lng, name: String(t.name || 'الهدف') };
+    store.set('target', S.target);
     closeSheet();
     if (!S.me) startGPS();
     updateTarget();
+    // إظهار الهدف وموقعك معاً على الشاشة
+    const tl = L.latLng(S.target.lat, S.target.lng);
+    if (S.me && NC.distance(S.me, S.target) < 300000) map.fitBounds(L.latLngBounds([tl, L.latLng(S.me.lat, S.me.lng)]), { paddingTopLeft: [40, topH() + 70], paddingBottomRight: [40, 110], maxZoom: 17 });
+    else if (!map.getBounds().contains(tl)) map.setView(tl, Math.max(map.getZoom(), 15));
     toast('تم تعيين الهدف' + (compassOn ? '' : '. شغّل البوصلة ليرشدك إلى الاتجاه.'));
   }
   function updateTarget() {
@@ -392,14 +415,18 @@
     if (!S.target) {
       bar.hidden = true;
       if (targetLine) { map.removeLayer(targetLine); targetLine = null; }
+      if (targetMarker) { map.removeLayer(targetMarker); targetMarker = null; }
       renderCompass();
       return;
     }
     const t = S.target;
+    if (!targetMarker) targetMarker = L.marker([t.lat, t.lng], { icon: targetIcon, interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(map);
+    else targetMarker.setLatLng([t.lat, t.lng]);
     let html = '<div class="t">الهدف: <b>' + esc(t.name) + '</b>';
     if (S.me) {
       const d = NC.distance(S.me, t), b = NC.bearing(S.me, t);
       html += '<br><b>' + NC.fmtDistance(d) + '</b> · باتجاه ' + NC.cardinalTo(b) + ' (' + Math.round(b) + '°)';
+      if (S.acc > 60) html += '<br><span class="warn">دقة موقعك ضعيفة الآن (±' + NC.fmtDistance(S.acc) + ')، فالمسافة والاتجاه تقريبيان. انتظر إشارة GPS في مكان مكشوف.</span>';
       if (d < Math.max(8, S.acc || 0)) html += ' · <b>وصلت تقريباً</b>';
       else if (S.heading != null) {
         const diff = ((b - S.heading + 540) % 360) - 180;
@@ -411,9 +438,12 @@
     } else html += '<br>بانتظار موقعك من GPS…';
     bar.innerHTML = html + '</div><button class="x" id="tClose" aria-label="إلغاء الهدف">' + I.close + '</button>';
     bar.hidden = false;
-    $('#tClose').onclick = () => { S.target = null; updateTarget(); };
+    $('#tClose').onclick = () => { S.target = null; store.set('target', null); updateTarget(); };
     renderCompass();
   }
+
+  // الهدف المحفوظ يبقى بعد إعادة فتح التطبيق، فتواصل السير إليه
+  { const t = store.get('target', null); if (t && isFinite(t.lat) && isFinite(t.lng)) { S.target = t; updateTarget(); } }
 
   /* ---------- الأزرار الجانبية ---------- */
   $('#fabLocate').innerHTML = I.locate;
@@ -465,6 +495,15 @@
       return;
     }
     box.hidden = false;
+    // الرابط المختصر لا يحمل الإحداثيات ولا يمكن فتحه من التطبيق، والبحث بالاسم فيه يعطي مكاناً آخر
+    if (/^(https?:\/\/)?([\w-]+\.)?(maps\.app\.goo\.gl|goo\.gl|g\.co|bit\.ly)\//i.test(q)) {
+      box.innerHTML = '<p style="padding:10px 14px;margin:0">هذا رابط مختصر، ولا يحمل الإحداثيات بداخله، ولا يستطيع التطبيق فتحه. افتحه في خرائط Google، ثم اضغط مطولاً على الدبوس وانسخ الإحداثيات (مثل 33.5138, 36.2765) والصقها هنا. أو اضغط «مشاركة» وانسخ الرابط الكامل.</p>';
+      return;
+    }
+    if (/^https?:\/\//i.test(q) || /^geo:/i.test(q)) {
+      box.innerHTML = '<p style="padding:10px 14px;margin:0">لم أجد إحداثيات في هذا الرابط. الصق الإحداثيات نفسها، أو رابطاً كاملاً من خرائط Google أو OpenStreetMap.</p>';
+      return;
+    }
     box.innerHTML = '<div class="prog" style="padding:10px 14px"><div class="spin"></div>جارٍ البحث…</div>';
     try {
       const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=ar&q=' + encodeURIComponent(q));
@@ -511,6 +550,9 @@
   }
   function savePlaces() { store.set('places', places); renderPlaces(); }
   const colorDot = c => '<i style="display:inline-block;width:12px;height:12px;border-radius:50%;background:' + (PIN_COLORS[c] || PIN_COLORS.green) + ';margin-inline-end:6px;vertical-align:-1px"></i>';
+  // صيغ أخرى للإحداثيات تُنسخ بلمسة
+  const coordFormats = p => '<div class="chips fmts">' + [['DMS', NC.dmsText(p)], ['UTM', NC.utmText(p)], ['MGRS', NC.mgrsText(p)]].filter(x => x[1])
+    .map(([k, v]) => '<button class="chip" data-act="copyf" data-v="' + esc(v) + '"><small>' + k + '</small><span class="ltr">' + esc(v) + '</span></button>').join('') + '</div>';
   const fromMe = p => {
     if (!S.me) return '';
     const d = NC.distance(S.me, p), b = NC.bearing(S.me, p);
@@ -556,13 +598,14 @@
     const p = places.find(x => x.id === id);
     if (!p) return;
     openSheet(sheetHead(colorDot(p.color) + esc(p.name)) +
-      '<p><button class="chip" data-act="copy"><span class="ltr">' + llText(p) + '</span><small>اضغط للنسخ</small></button></p>' +
+      '<p><button class="chip" data-act="copy"><span class="ltr">' + llText(p) + '</span><small>اضغط للنسخ</small></button></p>' + coordFormats(p) +
       (p.note ? '<p>' + esc(p.note) + '</p>' : '') + fromMe(p) + '<p class="muted" id="ctxElev">الارتفاع التقريبي: …</p>' +
       '<div class="grid2"><button class="btn" data-act="target">اجعلها هدفاً</button><button class="btn ghost" data-act="analyze">حلّل هنا</button>' +
       '<button class="btn ghost" data-act="edit">تعديل</button><a class="btn ghost" href="' + gmaps(p) + '" target="_blank" rel="noopener">خرائط Google</a>' +
       '<button class="btn danger" data-act="del">حذف</button></div>',
       {
         copy: () => copyText(llText(p)),
+        copyf: b => copyText(b.dataset.v),
         target: () => setTarget({ id: p.id, lat: p.lat, lng: p.lng, name: p.name }),
         analyze: () => runAnalysis({ lat: p.lat, lng: p.lng }, curSize(), modeSel),
         edit: () => editPlace(p),
@@ -571,7 +614,7 @@
           places = places.filter(x => x.id !== p.id);
           savePlaces();
           closeSheet();
-          if (S.target && S.target.id === p.id) { S.target = null; updateTarget(); }
+          if (S.target && S.target.id === p.id) { S.target = null; store.set('target', null); updateTarget(); }
           toast('تم الحذف');
         }
       });
@@ -627,8 +670,10 @@
     if (box) box.outerHTML = sizeChips();
   }
   function openContext(ll, title) {
+    const sw = ll.swappable ? { lat: ll.lng, lng: ll.lat } : null;
     openSheet(sheetHead(esc(title || 'نقطة على الخريطة')) +
-      '<p><button class="chip" data-act="copy"><span class="ltr">' + llText(ll) + '</span><small>اضغط للنسخ</small></button></p>' + fromMe(ll) +
+      '<p><button class="chip" data-act="copy"><span class="ltr">' + llText(ll) + '</span><small>اضغط للنسخ</small></button></p>' + coordFormats(ll) +
+      (sw ? '<p class="note">إن كان الرقم الأول هو خط الطول (كما في ملفات KML وبعض التطبيقات): <button class="chip" data-act="swap">اقلب الترتيب<small class="ltr">' + llText(sw) + '</small></button></p>' : '') + fromMe(ll) +
       '<p class="muted" id="ctxElev">الارتفاع التقريبي: …</p>' +
       '<h3 style="font-size:15px;margin-top:14px">تحليل حول هذه النقطة</h3>' + sizeChips() +
       '<button class="btn" style="width:100%" data-act="analyze">حلّل هذا المربع</button>' +
@@ -636,11 +681,13 @@
       '<button class="btn ghost" data-act="measure">قِس من هنا</button><a class="btn ghost" href="' + gmaps(ll) + '" target="_blank" rel="noopener">خرائط Google</a></div>',
       {
         copy: () => copyText(llText(ll)),
+        copyf: b => copyText(b.dataset.v),
+        swap: () => { map.setView([sw.lat, sw.lng], Math.max(map.getZoom(), 15)); openContext(sw, 'الإحداثيات بعد قلب الترتيب'); },
         size: pickSize,
         mode: pickMode,
         analyze: () => runAnalysis(ll, curSize(), modeSel),
         pin: () => editPlace({ lat: ll.lat, lng: ll.lng }),
-        target: () => setTarget({ lat: ll.lat, lng: ll.lng, name: 'نقطة محددة' }),
+        target: () => setTarget({ lat: ll.lat, lng: ll.lng, name: title && title !== 'الإحداثيات المدخلة' ? title : 'نقطة محددة' }),
         measure: () => { closeSheet(); startMeasure(false); M.pts.push(ll); drawMeasure(); renderMeasurePanel(); }
       },
       () => tempLayer.clearLayers());
@@ -3026,6 +3073,7 @@
           : p.type === 'line' ? L.polyline(ll, { color: '#f2d68e', weight: 3 })
             : L.polygon(ll, { color: '#f2d68e', weight: 2, fillOpacity: 0.12 });
         if (p.name) ly.bindTooltip(esc(p.name), { className: 'tip' });
+        if (p.type === 'point') ly.on('click', () => openContext({ lat: p.coords[0].lat, lng: p.coords[0].lng }, p.name || 'نقطة مستوردة'));
         ly.addTo(importLayer);
         count++;
       }
@@ -3073,7 +3121,7 @@
       '<button class="btn" style="width:100%" data-act="go">حلّل هذا المربع</button>',
       { size: pickSize, mode: pickMode, go: () => { const c = map.getCenter(); runAnalysis({ lat: c.lat, lng: c.lng }, curSize(), modeSel); } });
     back.hidden = true;
-    $('#crosshair').hidden = false;
+    $('#crosshair').toggleAttribute('hidden', false);
   }
   function navPin() {
     const startPick = () => {

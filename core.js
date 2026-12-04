@@ -33,16 +33,36 @@
     return lat && lng ? { lat: lat.v, lng: lng.v } : null;
   }
 
+  /** يقرأ إحداثيات من نص أو رابط. يعيد {lat, lng} وقد يضيف swappable: الرقمان يصلحان بالترتيبين */
   function parseLatLng(input) {
-    const s = normDigits(input).trim();
+    let s = normDigits(input).trim();
     if (!s) return null;
+    if (/%[0-9a-f]{2}/i.test(s)) { try { s = decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { /* نص عادي */ } }
+    const num = '(-?\\d+(?:\\.\\d+)?)', pair = (re, i, j) => { const m = s.match(re); return m ? valid(+m[i || 1], +m[j || 2]) : null; };
+    // رابط مكان من خرائط Google: الدبوس في !3d…!4d…، أما ما بعد @ فمركز الشاشة لحظة المشاركة وقد يبعد كيلومترات
+    const pins = [...s.matchAll(new RegExp('!3d' + num + '!4d' + num, 'g'))];
+    if (pins.length) { const m = pins[pins.length - 1]; return valid(+m[1], +m[2]); }
+    let r = pair(new RegExp('\\bgeo:' + num + '\\s*,\\s*' + num, 'i')) ||
+      pair(new RegExp('[?&](?:q|query|ll|sll|center|daddr|destination|location|point)=(?:loc:)?' + num + '\\s*,\\s*' + num, 'i')) ||
+      pair(new RegExp('[?&]mlat=' + num + '&mlon=' + num, 'i')) ||
+      pair(new RegExp('[?&]lat=' + num + '&(?:lng|lon)=' + num, 'i')) ||
+      pair(new RegExp('#map=\\d+(?:\\.\\d+)?/' + num + '/' + num)) ||
+      pair(new RegExp('/(?:place|search|dir)/+' + num + '\\s*,[\\s+]*' + num));
+    if (r) return r;
     const dms = parseDMS(s);
     if (dms) return valid(dms.lat, dms.lng);
-    let m = s.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/) ||
-      s.match(/[?&](?:q|query|ll|center)=(-?\d+(?:\.\d+)?)\s*(?:,|%2C)\s*(-?\d+(?:\.\d+)?)/i) ||
-      s.match(/^\s*(-?\d{1,3}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+    const grid = parseGrid(s);
+    if (grid) return valid(grid.lat, grid.lng);
+    const hemi = parseHemi(s);
+    if (hemi) return valid(hemi.lat, hemi.lng);
+    r = pair(new RegExp('@' + num + ',\\s*' + num));
+    if (r) return r;
+    const m = s.match(/^\s*(-?\d{1,3}(?:\.\d+)?)\s*°?\s*(?:[,;\s]\s*)(-?\d{1,3}(?:\.\d+)?)\s*°?\s*$/);
     if (!m) return null;
-    return valid(+m[1], +m[2]);
+    r = valid(+m[1], +m[2]);
+    // رقمان بلا أحرف اتجاه: قد يكون الطول أولاً، فنسمح بقلبهما
+    if (r && Math.abs(r.lng) <= 90 && r.lat !== r.lng) r.swappable = true;
+    return r;
     function valid(lat, lng) {
       if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
       return { lat, lng };
@@ -647,6 +667,167 @@
     }
     return { E: 500000 + k0 * A * E, N: (south ? 10000000 : 0) + k0 * A * N };
   }
+  /* ---------- صيغ الإحداثيات: UTM وMGRS وDMS ---------- */
+  const MGRS_BANDS = 'CDEFGHJKLMNPQRSTUVWXX', MGRS_E = ['ABCDEFGH', 'JKLMNPQR', 'STUVWXYZ'], MGRS_N = ['ABCDEFGHJKLMNPQRSTUV', 'FGHJKLMNPQRSTUVABCDE'];
+  const utmZone = (lat, lng) => {
+    let z = Math.floor((lng + 180) / 6) + 1;
+    if (lat >= 56 && lat < 64 && lng >= 3 && lng < 12) z = 32;
+    if (lat >= 72 && lat < 84 && lng >= 0 && lng < 42) z = lng < 9 ? 31 : lng < 21 ? 33 : lng < 33 ? 35 : 37;
+    return Math.min(60, Math.max(1, z));
+  };
+  /** من UTM إلى خط العرض والطول (متسلسلة Krüger العكسية، دقة دون المليمتر داخل النطاق) */
+  function utmInverse(E, N, zone, south) {
+    const a = 6378137, f = 1 / 298.257223563, k0 = 0.9996, n = f / (2 - f), A = a / (1 + n) * (1 + n * n / 4 + n ** 4 / 64);
+    const be = [0, n / 2 - 2 * n * n / 3 + 37 * n ** 3 / 96, n * n / 48 + n ** 3 / 15, 17 * n ** 3 / 480];
+    const de = [0, 2 * n - 2 * n * n / 3 - 2 * n ** 3, 7 * n * n / 3 - 8 * n ** 3 / 5, 56 * n ** 3 / 15];
+    const xi0 = (N - (south ? 10000000 : 0)) / (k0 * A), eta0 = (E - 500000) / (k0 * A);
+    let xi = xi0, eta = eta0;
+    for (let j = 1; j <= 3; j++) { xi -= be[j] * Math.sin(2 * j * xi0) * Math.cosh(2 * j * eta0); eta -= be[j] * Math.cos(2 * j * xi0) * Math.sinh(2 * j * eta0); }
+    const chi = Math.asin(Math.sin(xi) / Math.cosh(eta));
+    let phi = chi;
+    for (let j = 1; j <= 3; j++) phi += de[j] * Math.sin(2 * j * chi);
+    return { lat: deg(phi), lng: (zone - 1) * 6 - 180 + 3 + deg(Math.atan2(Math.sinh(eta), Math.cos(xi))) };
+  }
+  function toUTM(lat, lng) {
+    const zone = utmZone(lat, lng), u = utmForward(lat, lng, zone, lat < 0), band = MGRS_BANDS[Math.floor(clamp(lat, -80, 84) / 8 + 10)];
+    return { zone, band, south: lat < 0, E: u.E, N: u.N };
+  }
+  const utmText = p => { const u = toUTM(p.lat, p.lng); return u.zone + u.band + ' ' + Math.floor(u.E) + ' ' + Math.floor(u.N); };
+  function mgrsText(p, digits) {
+    if (p.lat < -80 || p.lat > 84) return '';
+    const u = toUTM(p.lat, p.lng), d = digits || 5, col = Math.floor(u.E / 1e5), row = Math.floor(u.N / 1e5) % 20;
+    const e100 = MGRS_E[(u.zone - 1) % 3][col - 1], n100 = MGRS_N[(u.zone - 1) % 2][row];
+    const pad = v => String(Math.floor(v % 1e5)).padStart(5, '0').slice(0, d);
+    return u.zone + u.band + ' ' + e100 + n100 + ' ' + pad(u.E) + ' ' + pad(u.N);
+  }
+  function mgrsToLatLng(zone, band, e100, n100, e, n) {
+    const col = MGRS_E[(zone - 1) % 3].indexOf(e100) + 1, row = MGRS_N[(zone - 1) % 2].indexOf(n100);
+    if (col < 1 || row < 0 || zone < 1 || zone > 60) return null;
+    const south = band < 'N', latBand = (MGRS_BANDS.indexOf(band) - 10) * 8;
+    // صفوف المربعات المئوية تتكرر كل 2000 كم: نضيف ما يلزم لنصل إلى نطاق العرض المكتوب
+    const nBand = Math.floor(utmForward(latBand, 3, 31, south).N / 1e5) * 1e5;
+    let n2M = 0;
+    while (n2M + row * 1e5 + n < nBand) n2M += 2e6;
+    return utmInverse(col * 1e5 + e, n2M + row * 1e5 + n, zone, south);
+  }
+  const dmsText = p => { const f = (v, pos, neg) => { const a = Math.abs(v), d = Math.floor(a), mf = (a - d) * 60, m = Math.floor(mf), s = (mf - m) * 60; return d + '°' + String(m).padStart(2, '0') + "'" + s.toFixed(1).padStart(4, '0') + '"' + (v < 0 ? neg : pos); }; return f(p.lat, 'N', 'S') + ' ' + f(p.lng, 'E', 'W'); };
+  /** UTM مثل «37S 274312 3710890» أو MGRS مثل «37S BA 74312 10890» */
+  function parseGrid(s) {
+    const t = s.toUpperCase().replace(/^\s*(UTM|MGRS)\s*/, '').trim();
+    let m = t.match(/^(\d{1,2})\s*([C-HJ-NP-X])\s*([A-HJ-NP-Z])\s*([A-HJ-NP-V])\s*(\d{1,10})\s*(\d{0,5})$/);
+    if (m) {
+      let e = m[5], n = m[6];
+      if (!n) { if (e.length % 2) return null; n = e.slice(e.length / 2); e = e.slice(0, e.length / 2); }
+      if (!e.length || e.length !== n.length || e.length > 5) return null;
+      return mgrsToLatLng(+m[1], m[2], m[3], m[4], +e.padEnd(5, '0'), +n.padEnd(5, '0'));
+    }
+    m = t.match(/^(\d{1,2})\s*([C-HJ-NP-X])?[\s,]+(\d{5,7}(?:\.\d+)?)\s*(?:M?E)?[\s,]+(\d{1,8}(?:\.\d+)?)\s*(?:M?N)?$/);
+    if (m) {
+      const zone = +m[1], E = +m[3], N = +m[4];
+      if (zone < 1 || zone > 60 || E < 100000 || E > 900000 || N > 10000000) return null;
+      return utmInverse(E, N, zone, !!m[2] && m[2] < 'N');
+    }
+    return null;
+  }
+  /** درجات مع أحرف الاتجاه قبل الرقم أو بعده: N33.51 E36.27 · 33°30.8'N 36°16.6'E · 36.27E 33.51N */
+  function parseHemi(s) {
+    const t = s.toUpperCase().replace(/[′’]/g, "'").replace(/[″”]|''/g, '"').replace(/º/g, '°');
+    const C = '(\\d{1,3}(?:\\.\\d+)?)\\s*°?\\s*(?:(\\d{1,2}(?:\\.\\d+)?)\\s*\'\\s*)?(?:(\\d{1,2}(?:\\.\\d+)?)\\s*"\\s*)?';
+    const re = new RegExp('(?:([NSEW])\\s*' + C + '|' + C + '([NSEW])(?![A-Z]))', 'g'), out = [];
+    let m;
+    while ((m = re.exec(t))) {
+      const pre = m[1], post = m[8], dd = pre ? [m[2], m[3], m[4]] : [m[5], m[6], m[7]], h = pre || post;
+      let v = +dd[0] + (dd[1] ? dd[1] / 60 : 0) + (dd[2] ? dd[2] / 3600 : 0);
+      if (h === 'S' || h === 'W') v = -v;
+      out.push({ v, h });
+    }
+    if (out.length !== 2) return null;
+    const lat = out.find(o => o.h === 'N' || o.h === 'S'), lng = out.find(o => o.h === 'E' || o.h === 'W');
+    return lat && lng ? { lat: lat.v, lng: lng.v } : null;
+  }
+
+  /* ---------- البوصلة: الاتجاه من دوران الجهاز، والانحراف المغناطيسي ---------- */
+  /** اتجاه الهاتف بالنسبة للشمال المغناطيسي من زوايا deviceorientationabsolute:
+   *  مسطحاً يُعتمد طرفه العلوي (مع دوران الشاشة)، وقائماً (|beta| > 60°) يُعتمد ظهره (اتجاه الكاميرا) لأن ألفا تضطرب هناك */
+  function headingFromOrientation(alpha, beta, gamma, screenAngle, upright) {
+    const a = rad(alpha || 0), b = rad(beta || 0), g = rad(gamma || 0);
+    if (!upright) return (((360 - (alpha || 0) + (screenAngle || 0)) % 360) + 360) % 360;
+    const cA = Math.cos(a), sA = Math.sin(a), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
+    const E = -cA * sG - sA * sB * cG, N = -sA * sG + cA * sB * cG;
+    if (Math.hypot(E, N) < 1e-6) return null;
+    return (deg(Math.atan2(E, N)) + 360) % 360;
+  }
+  // النموذج المغناطيسي العالمي WMM2025 (ملك عام، الإدارة الوطنية للمحيطات والغلاف الجوي NOAA): g, h, ġ, ḣ لكل (n, m) حتى الرتبة 12
+  const WMM2025 = [-29351.8,0,12,0,-1410.8,4545.4,9.7,-21.5,-2556.6,0,-11.6,0,2951.1,-3133.6,-5.2,-27.7,1649.3,-815.1,-8,-12.1,1361,0,-1.3,0,-2404.1,-56.6,-4.2,4,1243.8,237.5,0.4,-0.3,453.6,-549.5,-15.6,-4.1,895,0,-1.6,0,799.5,278.6,-2.4,-1.1,55.7,-133.9,-6,4.1,-281.1,212,5.6,1.6,12.1,-375.6,-7,-4.4,-233.2,0,0.6,0,368.9,45.4,1.4,-0.5,187.2,220.2,0,2.2,-138.7,-122.9,0.6,0.4,-142,43,2.2,1.7,20.9,106.1,0.9,1.9,64.4,0,-0.2,0,63.8,-18.4,-0.4,0.3,76.9,16.8,0.9,-1.6,-115.7,48.8,1.2,-0.4,-40.9,-59.8,-0.9,0.9,14.9,10.9,0.3,0.7,-60.7,72.7,0.9,0.9,79.5,0,-0,0,-77,-48.9,-0.1,0.6,-8.8,-14.4,-0.1,0.5,59.3,-1,0.5,-0.8,15.8,23.4,-0.1,0,2.5,-7.4,-0.8,-1,-11.1,-25.1,-0.8,0.6,14.2,-2.3,0.8,-0.2,23.2,0,-0.1,0,10.8,7.1,0.2,-0.2,-17.5,-12.6,0,0.5,2,11.4,0.5,-0.4,-21.7,-9.7,-0.1,0.4,16.9,12.7,0.3,-0.5,15,0.7,0.2,-0.6,-16.8,-5.2,-0,0.3,0.9,3.9,0.2,0.2,4.6,0,-0,0,7.8,-24.8,-0.1,-0.3,3,12.2,0.1,0.3,-0.2,8.3,0.3,-0.3,-2.5,-3.3,-0.3,0.3,-13.1,-5.2,0,0.2,2.4,7.2,0.3,-0.1,8.6,-0.6,-0.1,-0.2,-8.7,0.8,0.1,0.4,-12.9,10,-0.1,0.1,-1.3,0,0.1,0,-6.4,3.3,0,0,0.2,0,0.1,-0,2,2.4,0.1,-0.2,-1,5.3,-0,0.1,-0.6,-9.1,-0.3,-0.1,-0.9,0.4,0,0.1,1.5,-4.2,-0.1,0,0.9,-3.8,-0.1,-0.1,-2.7,0.9,-0,0.2,-3.9,-9.1,-0,-0,2.9,0,0,0,-1.5,0,-0,-0,-2.5,2.9,0,0.1,2.4,-0.6,0,-0,-0.6,0.2,0,0.1,-0.1,0.5,-0.1,-0,-0.6,-0.3,0,-0,-0.1,-1.2,-0,0.1,1.1,-1.7,-0.1,-0,-1,-2.9,-0.1,0,-0.2,-1.8,-0.1,0,2.6,-2.3,-0.1,0,-2,0,0,0,-0.2,-1.3,0,-0,0.3,0.7,-0,0,1.2,1,-0,-0.1,-1.3,-1.4,-0,0.1,0.6,-0,-0,-0,0.6,0.6,0.1,-0,0.5,-0.1,-0,-0,-0.1,0.8,0,0,-0.4,0.1,0,-0,-0.2,-1,-0.1,-0,-1.3,0.1,-0,0,-0.7,0.2,-0.1,-0.1];
+  let wmmC = null;
+  function wmmInit() {
+    const c = [], cd = [], k = [], sn = [];
+    for (let i = 0; i < 13; i++) { c.push(new Float64Array(13)); cd.push(new Float64Array(13)); k.push(new Float64Array(13)); }
+    let r = 0;
+    for (let n = 1; n <= 12; n++) for (let m = 0; m <= n; m++, r += 4) {
+      c[m][n] = WMM2025[r]; cd[m][n] = WMM2025[r + 2];
+      if (m) { c[n][m - 1] = WMM2025[r + 1]; cd[n][m - 1] = WMM2025[r + 3]; }
+    }
+    // من معاملات شميت المعيارية إلى غير المعيارية
+    const snorm = new Float64Array(13 * 13);
+    snorm[0] = 1;
+    for (let n = 1; n <= 12; n++) {
+      snorm[n] = snorm[n - 1] * (2 * n - 1) / n;
+      let j = 2;
+      for (let m = 0; m <= n; m++) {
+        k[m][n] = ((n - 1) * (n - 1) - m * m) / ((2 * n - 1) * (2 * n - 3));
+        if (m > 0) {
+          snorm[n + m * 13] = snorm[n + (m - 1) * 13] * Math.sqrt((n - m + 1) * j / (n + m));
+          j = 1;
+          c[n][m - 1] *= snorm[n + m * 13]; cd[n][m - 1] *= snorm[n + m * 13];
+        }
+        c[m][n] *= snorm[n + m * 13]; cd[m][n] *= snorm[n + m * 13];
+      }
+    }
+    k[1][1] = 0;
+    return { c, cd, k };
+  }
+  /** الانحراف المغناطيسي بالدرجات (موجب شرقاً) عند ارتفاع altKm وفي سنة عشرية؛ صالح 2025–2030 */
+  function magDeclination(lat, lng, altKm, year) {
+    if (!wmmC) wmmC = wmmInit();
+    const { c, cd, k } = wmmC, dt = year - 2025.0, A = 6378.137, B = 6356.7523142, re = 6371.2;
+    const a2 = A * A, b2 = B * B, c2 = a2 - b2, a4 = a2 * a2, b4 = b2 * b2, c4 = a4 - b4, alt = altKm || 0;
+    const rlat = rad(lat), rlon = rad(lng), srlat = Math.sin(rlat), crlat = Math.cos(rlat), srlat2 = srlat * srlat, crlat2 = crlat * crlat;
+    const q = Math.sqrt(a2 - c2 * srlat2), q1 = alt * q, q2 = ((q1 + a2) / (q1 + b2)) ** 2;
+    const ct = srlat / Math.sqrt(q2 * crlat2 + srlat2), st = Math.sqrt(1 - ct * ct);
+    const r = Math.sqrt(alt * alt + 2 * q1 + (a4 - c4 * srlat2) / (q * q)), d = Math.sqrt(a2 * crlat2 + b2 * srlat2);
+    const ca = (alt + d) / r, sa = c2 * crlat * srlat / (r * d);
+    const sp = new Float64Array(13), cp = new Float64Array(13), pp = new Float64Array(13);
+    sp[1] = Math.sin(rlon); cp[0] = 1; cp[1] = Math.cos(rlon); pp[0] = 1;
+    for (let m = 2; m <= 12; m++) { sp[m] = sp[1] * cp[m - 1] + cp[1] * sp[m - 1]; cp[m] = cp[1] * cp[m - 1] - sp[1] * sp[m - 1]; }
+    const P = [], dP = [];
+    for (let i = 0; i < 13; i++) { P.push(new Float64Array(13)); dP.push(new Float64Array(13)); }
+    P[0][0] = 1;
+    const aor = re / r;
+    let ar = aor * aor, br = 0, bt = 0, bp = 0, bpp = 0;
+    for (let n = 1; n <= 12; n++) {
+      ar *= aor;
+      for (let m = 0; m <= n; m++) {
+        if (n === m) { P[m][n] = st * P[m - 1][n - 1]; dP[m][n] = st * dP[m - 1][n - 1] + ct * P[m - 1][n - 1]; }
+        else if (n === 1 && m === 0) { P[m][n] = ct * P[m][n - 1]; dP[m][n] = ct * dP[m][n - 1] - st * P[m][n - 1]; }
+        else {
+          if (m > n - 2) { P[m][n - 2] = 0; dP[m][n - 2] = 0; }
+          P[m][n] = ct * P[m][n - 1] - k[m][n] * P[m][n - 2];
+          dP[m][n] = ct * dP[m][n - 1] - st * P[m][n - 1] - k[m][n] * dP[m][n - 2];
+        }
+        const g = c[m][n] + dt * cd[m][n], h = m ? c[n][m - 1] + dt * cd[n][m - 1] : 0;
+        const t1 = m ? g * cp[m] + h * sp[m] : g * cp[m], t2 = m ? g * sp[m] - h * cp[m] : g * sp[m], par = ar * P[m][n];
+        bt -= ar * t1 * dP[m][n];
+        bp += m * t2 * par;
+        br += (n + 1) * t1 * par;
+        if (st === 0 && m === 1) { pp[n] = n === 1 ? pp[n - 1] : ct * pp[n - 1] - k[m][n] * pp[n - 2]; bpp += m * t2 * ar * pp[n]; }
+      }
+    }
+    bp = st === 0 ? bpp : bp / st;
+    const bx = -bt * ca - br * sa, by = bp;
+    return deg(Math.atan2(by, bx));
+  }
+
   /** EPSG:326xx شمال / 327xx جنوب */
   function utmFromEPSG(code) {
     const m = String(code).match(/(\d{5})$/);
@@ -2109,6 +2290,7 @@
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
     crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,
+    utmInverse, toUTM, utmText, mgrsText, mgrsToLatLng, dmsText, parseGrid, parseHemi, headingFromOrientation, magDeclination,
     S1_ASIG, S1_COMBOS, S1_INDICES, toDb, parseNpy, s1Sigma0, leeFilter, otsu, waterMap, seaMaskVH, floodChange, components, detectShips, darkSpots, nextPasses
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
