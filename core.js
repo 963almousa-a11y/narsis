@@ -903,29 +903,179 @@
   }
 
   /* ---------- الوضع الجيولوجي (نسب قنوات Sentinel-2) ---------- */
-  // أشهر نسب الاستشعار الجيولوجي بـ Sentinel-2:
-  //   4/2   أكاسيد الحديد (الحديديك)      11/8A  أكاسيد الحديد في الأشعة القصيرة
-  //   11/12 معادن الطين والهيدروكسيل      12-11-2 تركيب ألوان يميّز أنواع الصخور
+  // نسب Sentinel-2 الجيولوجية (van der Meer وزملاؤه 2014، ونظائرها في ASTER):
+  //   4/2   أكاسيد الحديد          11/8  أكاسيد الحديديك      (12/8)+(3/4) الحديدوز
+  //   11/4  القبعة الحديدية (Gossan) 11/12 الطين والهيدروكسيل (واللاتريت)   12-11-2 تركيب ألوان للصخور
   // القناع: 0 صالح، 1 غيوم أو ظلال، 2 بلا بيانات، 3 نبات (NDVI > 0.3)، 4 ماء
   function s2Geology(b, cal) {
     const n = b.red.length, R = (v, k) => Math.max(v * cal[k].scale + cal[k].offset, 0.005);
-    const fe = new Float32Array(n), fe2 = new Float32Array(n), clay = new Float32Array(n), ndvi = new Float32Array(n), mask = new Uint8Array(n);
-    const comp = { r: new Float32Array(n), g: new Float32Array(n), b: new Float32Array(n) };
+    const F = () => new Float32Array(n);
+    const fe = F(), fo = F(), ferrous = F(), gossan = F(), clay = F(), ndvi = F(), mask = new Uint8Array(n);
+    const refl = { blue: F(), green: F(), red: F(), nir: F(), swir16: F(), swir22: F() };
+    const comp = { r: refl.swir22, g: refl.swir16, b: refl.blue };
     let nodata = 0, cloud = 0, veg = 0;
     for (let i = 0; i < n; i++) {
       const s = b.scl[i];
-      if (!b.red[i] || !b.blue[i] || !b.swir16[i] || !b.swir22[i] || !b.nir08[i] || s === 0) {
-        mask[i] = 2; nodata++; fe[i] = fe2[i] = clay[i] = ndvi[i] = comp.r[i] = comp.g[i] = comp.b[i] = NaN; continue;
+      if (!b.red[i] || !b.blue[i] || !b.green[i] || !b.nir[i] || !b.swir16[i] || !b.swir22[i] || s === 0) {
+        mask[i] = 2; nodata++;
+        fe[i] = fo[i] = ferrous[i] = gossan[i] = clay[i] = ndvi[i] = NaN;
+        for (const k in refl) refl[k][i] = NaN;
+        continue;
       }
-      const bl = R(b.blue[i], 'blue'), rd = R(b.red[i], 'red'), n8 = R(b.nir08[i], 'nir08'), s1 = R(b.swir16[i], 'swir16'), s2 = R(b.swir22[i], 'swir22');
-      comp.r[i] = s2; comp.g[i] = s1; comp.b[i] = bl;
-      fe[i] = rd / bl; fe2[i] = s1 / n8; clay[i] = s1 / s2; ndvi[i] = (n8 - rd) / (n8 + rd);
+      const bl = R(b.blue[i], 'blue'), gr = R(b.green[i], 'green'), rd = R(b.red[i], 'red'), ni = R(b.nir[i], 'nir'), s1 = R(b.swir16[i], 'swir16'), s2 = R(b.swir22[i], 'swir22');
+      refl.blue[i] = bl; refl.green[i] = gr; refl.red[i] = rd; refl.nir[i] = ni; refl.swir16[i] = s1; refl.swir22[i] = s2;
+      fe[i] = rd / bl; fo[i] = s1 / ni; ferrous[i] = s2 / ni + gr / rd; gossan[i] = s1 / rd; clay[i] = s1 / s2;
+      ndvi[i] = (ni - rd) / (ni + rd);
       if (SCL_BAD.has(s)) { mask[i] = 1; cloud++; }
       else if (s === 6) mask[i] = 4;
       else if (ndvi[i] > 0.3) { mask[i] = 3; veg++; }
     }
     const valid = n - nodata;
-    return { fe, fe2, clay, ndvi, mask, comp, cloudShare: valid ? cloud / valid : 1, vegShare: valid ? veg / valid : 0, validShare: valid / n };
+    return { fe, fo, ferrous, gossan, clay, ndvi, mask, comp, refl, cloudShare: valid ? cloud / valid : 1, vegShare: valid ? veg / valid : 0, validShare: valid / n };
+  }
+
+  /** قيم ومتجهات ذاتية لمصفوفة متماثلة صغيرة (طريقة Jacobi) */
+  function jacobiEigen(A) {
+    const n = A.length, a = A.map(r => r.slice()), V = A.map((r, i) => r.map((_, j) => (i === j ? 1 : 0)));
+    for (let sweep = 0; sweep < 60; sweep++) {
+      let off = 0;
+      for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) off += a[p][q] * a[p][q];
+      if (off < 1e-20) break;
+      for (let p = 0; p < n - 1; p++) for (let q = p + 1; q < n; q++) {
+        if (Math.abs(a[p][q]) < 1e-300) continue;
+        const th = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+        const t = (th >= 0 ? 1 : -1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), s = t * c;
+        for (let k = 0; k < n; k++) { const kp = a[k][p], kq = a[k][q]; a[k][p] = c * kp - s * kq; a[k][q] = s * kp + c * kq; }
+        for (let k = 0; k < n; k++) { const pk = a[p][k], qk = a[q][k]; a[p][k] = c * pk - s * qk; a[q][k] = s * pk + c * qk; }
+        for (let k = 0; k < n; k++) { const kp = V[k][p], kq = V[k][q]; V[k][p] = c * kp - s * kq; V[k][q] = s * kp + c * kq; }
+      }
+    }
+    return a.map((r, i) => ({ value: r[i], vector: V.map(row => row[i]) })).sort((x, y) => y.value - x.value);
+  }
+
+  /**
+   * تقنية Crosta (اختيار المكوّن الرئيسي الموجّه بالخاصية): تحليل مكونات رئيسية لأربع قنوات معيارية،
+   * ثم اختيار المكوّن الذي تتعاكس فيه إشارتا قناة الانعكاس (hi) وقناة الامتصاص (lo) بأكبر وزن،
+   * وتوجيهه بحيث تكون القيم العالية = المعدن المستهدف.
+   */
+  function crosta(refl, mask, keys, hi, lo) {
+    const n = mask.length, idx = [];
+    for (let i = 0; i < n; i++) if (!mask[i] && keys.every(k => !isNaN(refl[k][i]))) idx.push(i);
+    if (idx.length < 50) return null;
+    const m = keys.length, mean = new Array(m).fill(0), sd = new Array(m).fill(0);
+    keys.forEach((k, a) => { for (const i of idx) mean[a] += refl[k][i]; mean[a] /= idx.length; });
+    keys.forEach((k, a) => { for (const i of idx) sd[a] += (refl[k][i] - mean[a]) ** 2; sd[a] = Math.sqrt(sd[a] / idx.length) || 1e-9; });
+    const C = keys.map(() => new Array(m).fill(0));
+    for (const i of idx) {
+      const z = keys.map((k, a) => (refl[k][i] - mean[a]) / sd[a]);
+      for (let a = 0; a < m; a++) for (let b2 = a; b2 < m; b2++) C[a][b2] += z[a] * z[b2];
+    }
+    for (let a = 0; a < m; a++) for (let b2 = a; b2 < m; b2++) { C[a][b2] /= idx.length; C[b2][a] = C[a][b2]; }
+    const eig = jacobiEigen(C), ih = keys.indexOf(hi), il = keys.indexOf(lo);
+    let best = -1, bestScore = -Infinity;
+    eig.forEach((e, j) => {
+      const v = e.vector, opposite = v[ih] * v[il] < 0;
+      const sc = opposite ? Math.abs(v[ih]) + Math.abs(v[il]) : Math.abs(v[ih] - v[il]) - 2;
+      if (sc > bestScore) { bestScore = sc; best = j; }
+    });
+    let v = eig[best].vector.slice();
+    if (v[ih] < 0) v = v.map(x => -x);
+    const score = new Float32Array(n).fill(NaN);
+    for (const i of idx) { let s = 0; keys.forEach((k, a) => { s += v[a] * (refl[k][i] - mean[a]) / sd[a]; }); score[i] = s; }
+    const total = eig.reduce((s, e) => s + Math.max(e.value, 0), 0) || 1;
+    return { score, pc: best + 1, share: Math.max(eig[best].value, 0) / total, loadings: keys.map((k, a) => ({ band: k, w: v[a] })) };
+  }
+
+  /**
+   * تقاطع المؤشرات: لكل خلية يُعدّ كم مؤشراً من مجموعة الحديد ومن مجموعة الطين يقع ضمن أعلى 15% في المربع.
+   * أحمر داكن: حديد ≥ 2 مع طين ≥ 1 · برتقالي محمر: حديد 1 مع طين 1 · أصفر: طين فقط · برتقالي: حديد فقط
+   */
+  function layerConvergence(ironList, clayList, mask, base, N) {
+    const thr = list => list.map(v => quant(validSorted(v), 0.85));
+    const ti = thr(ironList), tc = thr(clayList), out = new Uint8ClampedArray(N * N * 4);
+    let strong = 0, both = 0, clayOnly = 0, ironOnly = 0, valid = 0;
+    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+      const m = mask[p];
+      if (m === 1 || m === 2) { paintMask(out, i, m, p % N, (p / N) | 0); continue; }
+      const g = (0.299 * base[i] + 0.587 * base[i + 1] + 0.114 * base[i + 2]) * 0.5;
+      out[i] = out[i + 1] = out[i + 2] = g; out[i + 3] = 255;
+      if (m) continue;
+      valid++;
+      let ni = 0, nc = 0;
+      ironList.forEach((v, j) => { if (v[p] > ti[j]) ni++; });
+      clayList.forEach((v, j) => { if (v[p] > tc[j]) nc++; });
+      let col = null, a = 0;
+      if (ni >= 2 && nc >= 1) { strong++; col = [205, 15, 40]; a = 1; }
+      else if (ni >= 1 && nc >= 1) { both++; col = [245, 95, 40]; a = 0.9; }
+      else if (nc) { clayOnly++; col = [240, 210, 60]; a = 0.55; }
+      else if (ni) { ironOnly++; col = [240, 150, 50]; a = 0.55; }
+      if (col) for (let k = 0; k < 3; k++) out[i + k] = g * (1 - a) + col[k] * a;
+    }
+    const d = valid || 1;
+    return { w: N, h: N, data: out, stats: { strong: strong / d, both: both / d, clayOnly: clayOnly / d, ironOnly: ironOnly / d } };
+  }
+
+  const RAMP_DEPTH = ramp([[0, 150, 225, 245], [0.5, 50, 140, 230], [1, 15, 40, 150]]);
+  /**
+   * المنخفضات المغلقة (حفر انهدام محتملة): عمق = (نموذج الارتفاع بعد ملء المنخفضات) − (الأصل).
+   * تُحسب على الشبكة الموسّعة ثم تُقص، وتُحذف المنخفضات الأقل عمقاً من minDepth أو الأصغر من minArea.
+   */
+  function depressions(Eext, M, off, N, cs, minDepth, minArea) {
+    const Fl = Float64Array.from(Eext), closed = new Uint8Array(M * M), heap = new MinHeap();
+    for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
+      if (x === 0 || y === 0 || x === M - 1 || y === M - 1) { closed[y * M + x] = 1; heap.push(Fl[y * M + x], y * M + x); }
+    }
+    while (heap.size()) {
+      const c = heap.pop(), cx = c % M, cy = (c / M) | 0;
+      for (const [dx, dy] of D8) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= M || ny >= M) continue;
+        const k = ny * M + nx;
+        if (closed[k]) continue;
+        closed[k] = 1;
+        if (Fl[k] < Fl[c]) Fl[k] = Fl[c];
+        heap.push(Fl[k], k);
+      }
+    }
+    const d = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const k = (y + off) * M + x + off; d[y * N + x] = Fl[k] - Eext[k]; }
+    const lab = new Int32Array(N * N).fill(-1), comps = [];
+    for (let s = 0; s < N * N; s++) {
+      if (lab[s] !== -1 || d[s] < minDepth) continue;
+      const q = [s], cells = [];
+      lab[s] = comps.length;
+      while (q.length) {
+        const c = q.pop(), cx = c % N, cy = (c / N) | 0;
+        cells.push(c);
+        for (const [dx, dy] of D8) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
+          const k = ny * N + nx;
+          if (lab[k] === -1 && d[k] >= minDepth) { lab[k] = comps.length; q.push(k); }
+        }
+      }
+      let maxD = 0, deep = s;
+      for (const c of cells) if (d[c] > maxD) { maxD = d[c]; deep = c; }
+      comps.push({ id: comps.length, cells, depth: maxD, area: cells.length * cs * cs, x: deep % N + 0.5, y: ((deep / N) | 0) + 0.5, keep: cells.length * cs * cs >= minArea });
+    }
+    const kept = comps.filter(c => c.keep).sort((a, b) => b.depth - a.depth);
+    const dk = new Float32Array(N * N);
+    for (const c of kept) for (const k of c.cells) dk[k] = d[k];
+    const Ein = crop(Eext, M, off, N), { shade } = terrainDerivatives(Ein, N, cs), out = new Uint8ClampedArray(N * N * 4);
+    const maxD = kept.length ? kept[0].depth : minDepth;
+    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+      const g = 60 + 150 * shade[p];
+      out[i] = g; out[i + 1] = g * 0.97; out[i + 2] = g * 0.92; out[i + 3] = 255;
+      if (dk[p] > 0) {
+        const c = RAMP_DEPTH((dk[p] - minDepth) / Math.max(maxD - minDepth, 0.5));
+        for (let k = 0; k < 3; k++) out[i + k] = out[i + k] * 0.15 + c[k] * 0.85;
+      }
+    }
+    return {
+      w: N, h: N, data: out, segs: isolines(dk, N, [minDepth * 0.999]),
+      comps: kept.map(({ cells, ...c }) => c),
+      stats: { count: kept.length, maxDepth: kept.length ? kept[0].depth : 0, area: kept.reduce((s, c) => s + c.area, 0) }
+    };
   }
 
   /** متوسط 3×3 يتجاهل الخلايا المقنّعة — للعرض فقط، والتصدير يبقى بالقيم الخام */
@@ -1032,29 +1182,6 @@
     return { w: N, h: N, data: out };
   }
 
-  /** تقاطع المؤشرات: حيث تكون نسبة الطين وإحدى نسبتي الحديد ضمن أعلى 15% في المربع معاً */
-  function layerTargets(fe, fe2, clay, mask, base, N) {
-    const pf = quant(validSorted(fe), 0.85), pf2 = quant(validSorted(fe2), 0.85), pc = quant(validSorted(clay), 0.85);
-    const out = new Uint8ClampedArray(N * N * 4);
-    let both = 0, clayOnly = 0, ironOnly = 0, valid = 0;
-    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
-      const m = mask[p], x = p % N, y = (p / N) | 0;
-      if (m === 1 || m === 2) { paintMask(out, i, m, x, y); continue; }
-      const g = (0.299 * base[i] + 0.587 * base[i + 1] + 0.114 * base[i + 2]) * 0.55;
-      out[i] = out[i + 1] = out[i + 2] = g; out[i + 3] = 255;
-      if (m || isNaN(clay[p])) continue;
-      valid++;
-      const c = clay[p] > pc, f = fe[p] > pf || fe2[p] > pf2;
-      let col = null, a = 0;
-      if (c && f) { both++; col = [225, 35, 35]; a = 1; }
-      else if (c) { clayOnly++; col = [240, 210, 60]; a = 0.6; }
-      else if (f) { ironOnly++; col = [240, 140, 40]; a = 0.6; }
-      if (col) for (let k = 0; k < 3; k++) out[i + k] = g * (1 - a) + col[k] * a;
-    }
-    const d = valid || 1;
-    return { w: N, h: N, data: out, stats: { both: both / d, clayOnly: clayOnly / d, ironOnly: ironOnly / d } };
-  }
-
   /** تظليل من أربع جهات (0° و45° و90° و135°) حتى لا تختفي خطوط تمتد باتجاه الضوء */
   function multiHillshade(E, N, cs) {
     const out = new Float32Array(N * N), at = (x, y) => E[clamp(y, 0, N - 1) * N + clamp(x, 0, N - 1)];
@@ -1085,7 +1212,8 @@
   }
 
   const api = {
-    s2Geology, nanBlur, isolines, layerRatio, layerComposite, layerTargets, multiHillshade, layerLineaments, RAMP_RAINBOW,
+    s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
+    jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
     utmForward, utmFromEPSG, openTiff, lzwDecode, decodeTile, readWindow, utmGrid, windowFor, sampleNearest,
     s2Indices, layerIndex, NDVI_CLASSES, NDWI_CLASSES, RAMP_NDVI, RAMP_NDWI, SCL_BAD,
     normDigits, parseLatLng, fmtDistance, fmtArea, fmtInt, cardinal, cardinalTo, cardinalShort,

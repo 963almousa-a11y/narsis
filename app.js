@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '1.2.1';
+  const VERSION = '1.3';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -101,31 +101,52 @@
     { s: 1000, l: '1 كم', d: '100 هكتار' }
   ];
   const GEO_LAYERS = [
-    { short: 'صخور', name: 'تركيب ألوان جيولوجي (12-11-2)', src: 'gs2',
+    { id: 'comp', short: 'صخور', name: 'تركيب ألوان جيولوجي (12-11-2)', src: 'gs2',
       what: 'صورة بألوان غير طبيعية من قنوات الأشعة تحت الحمراء القصيرة، تُظهر اختلاف الصخور والتربة بوضوح لا تراه العين.',
       read: 'المناطق المتشابهة اللون غالباً من نفس الصخر، والحدود الحادة بين الألوان قد تكون حدوداً جيولوجية أو صدوعاً.',
       limit: 'الألوان نسبية داخل المربع، وتسمية الصخور تحتاج خريطة جيولوجية أو زيارة ميدانية.' },
-    { short: 'حديد', name: 'أكاسيد الحديد (4/2)', src: 'gs2',
+    { id: 'fe', short: 'حديد', name: 'أكاسيد الحديد (4/2)', src: 'gs2',
       what: 'نسبة القناة الحمراء إلى الزرقاء، وترتفع حيث تكثر أكاسيد الحديد مثل الهيماتيت والغوتيت، أي الصدأ الطبيعي في الصخور.',
       read: 'الأحمر أعلى القيم في المربع والأزرق أدناها. الخط الأبيض السميك يحيط بالقيم الشاذة (المتوسط + 1.5 انحراف معياري). أكاسيد الحديد قد تنتج عن تأكسد معادن الكبريتيد، وقد تكون مجرد تربة حمراء.',
       limit: 'تقيس السطح فقط بدقة 10 م. التربة الحمراء والطوب والأسقف ترفعها أيضاً.' },
-    { short: 'حديد ٢', name: 'أكاسيد الحديد في الأشعة القصيرة (11/8A)', src: 'gs2',
-      what: 'نسبة الأشعة تحت الحمراء القصيرة إلى القريبة، وتستخدمها الدراسات الجيولوجية مؤشراً ثانياً لأكاسيد الحديد.',
-      read: 'تُقرأ مثل الطبقة السابقة. إذا ارتفعت النسبتان معاً في المكان نفسه صار المؤشر أقوى.',
+    { id: 'fo', short: 'حديديك', name: 'أكاسيد الحديديك (11/8)', src: 'gs2',
+      what: 'نسبة الأشعة تحت الحمراء القصيرة 11 إلى القريبة 8، وهي من النسب التي اقترحتها دراسات Sentinel-2 الجيولوجية لأكاسيد الحديديك.',
+      read: 'تُقرأ مثل طبقة أكاسيد الحديد. إذا ارتفعت النسبتان معاً في المكان نفسه صار المؤشر أقوى.',
       limit: 'دقتها 20 م، وتتأثر بالرطوبة وبقايا النبات الجاف.' },
-    { short: 'طين', name: 'معادن الطين والهيدروكسيل (11/12)', src: 'gs2',
-      what: 'نسبة قناتي الأشعة القصيرة 11 و12. ترتفع حيث توجد معادن تمتص قرب 2.2 ميكرون مثل الكاولينيت والإليت (السيريسيت)، وهي من نواتج التغيّر الحراري المائي.',
-      read: 'الأحمر أعلى القيم والأزرق أدناها، والخط الأبيض يحيط بالقيم الشاذة. وجود الطين وحده لا يعني تمعدناً، فالجبس والكربونات والأتربة الطينية العادية ترفعه أيضاً.',
+    { id: 'ferrous', short: 'حديدوز', name: 'الحديدوز ((12/8) + (3/4))', src: 'gs2',
+      what: 'يرتفع حيث تكثر معادن الحديدوز مثل الكلوريت والأمفيبول والبيوتيت، وهي شائعة في الصخور القاعدية الداكنة وفي نطاق التغيّر البروبيليتي حول بعض الرواسب.',
+      read: 'يميّز الصخور الداكنة الغنية بالحديد كالبازلت عن الصخور الفاتحة كالكلس. الخط الأبيض يحيط بالقيم الشاذة.',
+      limit: 'البازلت العادي يرفعه بقوة (وهو منتشر في حوران وجبل العرب)، فهو مؤشر لنوع الصخر أكثر منه للتمعدن.' },
+    { id: 'gossan', short: 'قبعة', name: 'القبعة الحديدية Gossan (11/4)', src: 'gs2',
+      what: 'القبعة الحديدية طبقة صدئة تتشكل فوق أجسام الكبريتيد حين تتأكسد قرب السطح، وكانت تاريخياً من أهم علامات المنقّبين عن النحاس والذهب. هذه النسبة ترتفع فوقها.',
+      read: 'ابحث عن بقع حمراء صغيرة محددة الحواف، لا عن مساحات واسعة متجانسة.',
+      limit: 'التربة الحمراء والصخور الرسوبية الحديدية ترفعها أيضاً.' },
+    { id: 'clay', short: 'طين', name: 'معادن الطين والهيدروكسيل (11/12)', src: 'gs2',
+      what: 'نسبة قناتي الأشعة القصيرة 11 و12. ترتفع حيث توجد معادن تمتص قرب 2.2 ميكرون مثل الكاولينيت والإليت (السيريسيت)، وهي من نواتج التغيّر الحراري المائي. وتُستخدم النسبة نفسها للاتريت.',
+      read: 'الأحمر أعلى القيم والأزرق أدناها، والخط الأبيض يحيط بالقيم الشاذة. وجود الطين وحده لا يعني تمعدناً، فالجبس والأتربة الطينية العادية ترفعه أيضاً.',
       limit: 'دقتها 20 م، ولا تميّز نوع المعدن بدقة؛ هذا يحتاج صوراً فائقة الطيف أو عينات.' },
-    { short: 'تقاطع', name: 'تقاطع المؤشرات', src: 'gs2',
-      what: 'يجمع الطبقات السابقة: الأحمر حيث يكون الطين وأحد مؤشري الحديد ضمن أعلى 15% في المربع معاً، والأصفر طين فقط، والبرتقالي حديد فقط.',
-      read: 'المناطق الحمراء هي ما تسميه دراسات التنقيب «نطاقات اهتمام»: أماكن تستحق أن يزورها جيولوجي ويأخذ منها عينات. ليست أماكن ذهب، ولا أماكن حفر.',
-      limit: 'العتبة نسبية: في أي مربع ستظهر مناطق حمراء حتى لو كان كله عادياً. قيمتها حين تتوافق مع الصدوع والخريطة الجيولوجية.' },
-    { short: 'صدوع', name: 'الصدوع والخطوط التضاريسية', src: 'dem',
+    { id: 'cF', short: 'PCA حديد', name: 'تقنية Crosta لأكاسيد الحديد', src: 'gs2',
+      what: 'تحليل المكونات الرئيسية للقنوات 2 و4 و8 و11، ثم اختيار المكوّن الذي تتعاكس فيه إشارتا القناة 2 (حيث يمتص الحديد) والقناة 4 (حيث يعكس). طريقة معتمدة في دراسات التنقيب منذ أواخر الثمانينيات.',
+      read: 'البقع الحمراء أماكن تتركز فيها بصمة أكاسيد الحديد بعد إزالة أثر الإضاءة والسطوع العام. المكوّن المختار ووزن كل قناة مكتوبان أدناه للشفافية.',
+      limit: 'النتيجة نسبية للمربع وتتغير قليلاً مع حجمه وتاريخ الصورة.' },
+    { id: 'cH', short: 'PCA طين', name: 'تقنية Crosta للهيدروكسيل والطين', src: 'gs2',
+      what: 'تحليل المكونات الرئيسية للقنوات 2 و8 و11 و12، واختيار المكوّن الذي تتعاكس فيه إشارتا القناة 11 (انعكاس) والقناة 12 (امتصاص معادن الطين).',
+      read: 'البقع الحمراء أماكن تتركز فيها بصمة معادن الطين والهيدروكسيل. إذا تطابقت مع بقع PCA الحديد صار المكان أقوى مرشح للتغيّر الحراري المائي.',
+      limit: 'النتيجة نسبية للمربع، والجبس والكربونات قد تشارك في الإشارة.' },
+    { id: 'conv', short: 'تقاطع', name: 'تقاطع المؤشرات', src: 'gs2',
+      what: 'يعدّ لكل نقطة كم مؤشراً يقع ضمن أعلى 15% في المربع: مجموعة الحديد (4/2، 11/8، القبعة، PCA حديد) ومجموعة الطين (11/12، PCA طين).',
+      read: 'الأحمر الداكن: مؤشرا حديد أو أكثر مع مؤشر طين، وهو «نطاق اهتمام» قوي يستحق أن يزوره جيولوجي ويأخذ منه عينات. البرتقالي المحمر: حديد وطين بدرجة أقل. ليست أماكن ذهب، ولا أماكن حفر.',
+      limit: 'العتبة نسبية: في أي مربع ستظهر مناطق ملونة حتى لو كان كله عادياً. قيمتها حين تتوافق مع الصدوع والخريطة الجيولوجية.' },
+    { id: 'lin', short: 'صدوع', name: 'الصدوع والخطوط التضاريسية', src: 'dem',
       what: 'تظليل للتضاريس من أربع جهات مع إبراز الحواف، لتظهر الخطوط المستقيمة الطويلة التي قد تكون صدوعاً.',
       read: 'الخطوط الذهبية المستقيمة الطويلة، خاصة الوديان المستقيمة والجروف، مرشحة لأن تكون صدوعاً. التمعدن الحراري يتركز غالباً على امتداد الصدوع وعند تقاطعها.',
-      limit: 'دقة بيانات الارتفاع نحو 30 م، فالصدوع الصغيرة لا تظهر، والطرق والسدود قد تظهر كخطوط.' }
+      limit: 'دقة بيانات الارتفاع نحو 30 م، فالصدوع الصغيرة لا تظهر، والطرق والسدود قد تظهر كخطوط.' },
+    { id: 'dep', short: 'منخفضات', name: 'المنخفضات المغلقة وحفر الانهدام', src: 'dem',
+      what: 'أماكن منخفضة لا يخرج منها الماء، تُكشف بطرح نموذج الارتفاع من نسخته «المملوءة»، وهي الطريقة المستخدمة في دراسات حفر الانهدام الكارستية.',
+      read: 'تظهر بالأزرق حسب عمقها، والأرقام مرتبة من الأعمق. قد تكون حفرة انهدام (فراغ انهار في صخر كلسي أو جبسي)، أو سبخة، أو مقلعاً، أو بحيرة سد، أو خطأً في البيانات؛ قارنها بصورة القمر الصناعي قبل أي استنتاج.',
+      limit: 'بيانات الارتفاع بدقة نحو 30 م، فلا يظهر إلا ما هو أعمق من 2 م وأوسع من هكتار. الفراغات المغلقة تحت الأرض لا تظهر أبداً، لأنها لم تغيّر شكل السطح.' }
   ];
+  const GK = Object.fromEntries(GEO_LAYERS.map((m, i) => [m.id, i + 1]));
   const GEO_SIZES = [{ s: 1000, l: '1 كم', d: '100 هكتار' }, { s: 3000, l: '3 كم', d: '9 كم²' }, { s: 5000, l: '5 كم', d: '25 كم²' }];
   let modeSel = store.get('mode', 'land') === 'geo' ? 'geo' : 'land';
   let geoSizeSel = store.get('geoSize', 3000);
@@ -568,7 +589,7 @@
   function sizeChips() {
     const list = modeSel === 'geo' ? GEO_SIZES : SIZES, cur = curSize();
     const hint = modeSel === 'geo'
-      ? 'للمساحات الكبيرة في الأراضي الجرداء: أنواع الصخور، أكاسيد الحديد، معادن الطين، الصدوع. يُنزّل نحو 5 إلى 15 ميغابايت.'
+      ? 'للمساحات الكبيرة في الأراضي الجرداء: 11 طبقة للصخور وأكاسيد الحديد والطين وتقنية Crosta والصدوع والمنخفضات. يُنزّل بين 10 و30 ميغابايت.'
       : 'تباين وخضرة وحواف وانحدار وكنتور وجريان مياه وNDVI ورطوبة.';
     return '<div id="sizeBox"><div class="seg" role="radiogroup" aria-label="نوع التحليل" style="margin:6px 0">' +
       '<button data-act="mode" data-m="land" class="' + (modeSel === 'land' ? 'on' : '') + '" role="radio" aria-checked="' + (modeSel === 'land') + '">تحليل الأرض</button>' +
@@ -807,7 +828,7 @@
   const STAC = 'https://earth-search.aws.element84.com/v1/search';
   const S2_COLLS = ['sentinel-2-c1-l2a', 'sentinel-2-l2a'];
   const S2_MIN_SIDE = 600, S2_N = 192, GEO_N = 256;
-  const S2_KEYS = ['blue', 'red', 'nir', 'nir08', 'swir16', 'swir22', 'scl'];
+  const S2_KEYS = ['blue', 'green', 'red', 'nir', 'nir08', 'swir16', 'swir22', 'scl'];
   const stacCache = new Map(), tiffCache = new Map(), rangeCache = new Map();
   let rangeCacheBytes = 0, fzstdP = null;
   const codecs = {
@@ -987,48 +1008,82 @@
     x.strokeStyle = 'rgba(0,0,0,.8)'; x.lineWidth = 4; x.stroke();
     x.strokeStyle = '#ffffff'; x.lineWidth = 2; x.stroke();
   }
+  const BAND_NAME = { blue: 'B2', green: 'B3', red: 'B4', nir: 'B8', swir16: 'B11', swir22: 'B12' };
   function legendGeo(k, st) {
     const m = GEO_LAYERS[k - 1];
     const maskNote = '<p class="note">الرمادي المخطط غيوم، والأخضر المخطط نبات (لا تعمل النسب تحته)، والأزرق ماء.</p>';
-    if (k >= 2 && k <= 4) return '<div dir="ltr"><div class="bar" style="background:' + gradientCSS(NC.RAMP_RAINBOW) + '"></div><div class="barl"><span>' + st.lo.toFixed(2) + '</span><span>' + st.hi.toFixed(2) + '</span></div></div>' +
-      '<p>الوسيط <b>' + st.p50.toFixed(2) + '</b> · خط الشذوذ عند <b>' + st.thr.toFixed(2) + '</b> · يتجاوزه <b>' + pct(st.share) + '</b> من المساحة الصالحة.</p><p>' + m.read + '</p>' + maskNote;
-    if (k === 5) return '<div class="k"><span><i style="background:rgb(225,35,35)"></i>طين + حديد <b>' + pct(st.both) + '</b></span><span><i style="background:rgb(240,210,60)"></i>طين فقط <b>' + pct(st.clayOnly) + '</b></span><span><i style="background:rgb(240,140,40)"></i>حديد فقط <b>' + pct(st.ironOnly) + '</b></span></div><p>' + m.read + '</p>';
+    const rbar = s => '<div dir="ltr"><div class="bar" style="background:' + gradientCSS(NC.RAMP_RAINBOW) + '"></div><div class="barl"><span>' + s.lo.toFixed(2) + '</span><span>' + s.hi.toFixed(2) + '</span></div></div>' +
+      '<p>الوسيط <b>' + s.p50.toFixed(2) + '</b> · خط الشذوذ عند <b>' + s.thr.toFixed(2) + '</b> · يتجاوزه <b>' + pct(s.share) + '</b> من المساحة الصالحة.</p>';
+    if (['fe', 'fo', 'ferrous', 'gossan', 'clay'].includes(m.id)) return rbar(st) + '<p>' + m.read + '</p>' + maskNote;
+    if (m.id === 'cF' || m.id === 'cH') {
+      if (!st.pca) return '<p>لا توجد نقاط صالحة كافية لحساب المكونات الرئيسية (غيوم أو نبات كثير).</p>';
+      return rbar(st) + '<p class="note" dir="ltr" style="text-align:right">PC' + st.pca.pc + ' (' + pct(st.pca.share) + ') · ' +
+        st.pca.loadings.map(l => BAND_NAME[l.band] + ' ' + (l.w >= 0 ? '+' : '−') + Math.abs(l.w).toFixed(2)).join(' · ') + '</p><p>' + m.read + '</p>' + maskNote;
+    }
+    if (m.id === 'conv') return '<div class="k"><span><i style="background:rgb(205,15,40)"></i>قوي <b>' + pct(st.strong) + '</b></span><span><i style="background:rgb(245,95,40)"></i>حديد + طين <b>' + pct(st.both) + '</b></span>' +
+      '<span><i style="background:rgb(240,210,60)"></i>طين فقط <b>' + pct(st.clayOnly) + '</b></span><span><i style="background:rgb(240,150,50)"></i>حديد فقط <b>' + pct(st.ironOnly) + '</b></span></div><p>' + m.read + '</p>';
+    if (m.id === 'dep') {
+      if (!st.count) return '<p>لا توجد منخفضات مغلقة أعمق من 2 م وأوسع من هكتار في هذا المربع.</p><p>' + m.read + '</p>';
+      return '<p>عدد المنخفضات <b>' + st.count + '</b> · أعمقها <b>' + st.maxDepth.toFixed(1) + ' م</b> · مساحتها مجتمعة <b>' + areaText(st.area) + '</b></p>' +
+        '<div class="chips">' + st.list.slice(0, 5).map((c, i) => '<button class="chip" data-act="goto" data-lat="' + c.lat.toFixed(6) + '" data-lng="' + c.lng.toFixed(6) + '">' + (i + 1) + ' · عمق ' + c.depth.toFixed(1) + ' م<small>' + areaText(c.area) + '</small></button>').join('') + '</div>' +
+        '<p>' + m.read + '</p>';
+    }
     return '<p>' + m.read + '</p>';
   }
   async function runGeoS2(id, pickIdx) {
     const an = A, tok = an.s2tok = (an.s2tok || 0) + 1;
     const alive = () => id === runId && an.s2tok === tok;
+    const s2ids = GEO_LAYERS.filter(m => m.src === 'gs2').map(m => GK[m.id]);
     an.status.gs2 = 'wait';
-    for (const k of [1, 2, 3, 4, 5]) delete an.layers[k];
+    for (const k of s2ids) delete an.layers[k];
     try {
-      const r = await loadS2(an, pickIdx, alive, { minSide: 1000, N: GEO_N, keys: ['blue', 'red', 'nir08', 'swir16', 'swir22'] });
+      const r = await loadS2(an, pickIdx, alive, { minSide: 1000, N: GEO_N, keys: ['blue', 'green', 'red', 'nir', 'swir16', 'swir22'] });
       if (!r || !alive()) return;
       const g = NC.s2Geology(r.bands, r.info.cal), bb = r.box.bounds, N = r.N, O = 512, k = O / N;
       if (g.validShare < 0.05) throw new Error('قنوات الأشعة القصيرة غير متاحة في هذه الصورة.');
       an.s2 = r; an.s2.geo = g;
       const head = s2Head(r, g.cloudShare) + (g.vegShare > 0.4 ? '<p class="note"><b>تنبيه:</b> نحو ' + pct(g.vegShare) + ' من المربع مغطى بالنبات؛ النسب الجيولوجية لا تعمل تحته.</p>' : '');
-      const put = (n, c, legend) => { an.layers[n] = { canvas: c, url: c.toDataURL('image/png'), bounds: bb, side: r.s2Side, legend, head }; };
+      const put = (lid, c, legend) => { an.layers[GK[lid]] = { canvas: c, url: c.toDataURL('image/png'), bounds: bb, side: r.s2Side, legend, head }; };
+      const step = async () => { await tick(); if (!alive()) throw new Error('__stale'); };
       const comp = NC.layerComposite(g.comp, g.mask, N);
-      put(1, upscale(rgbaCanvas(comp), O).c, legendGeo(1));
+      put('comp', upscale(rgbaCanvas(comp), O).c, legendGeo(GK.comp));
       if (an.cur === 1) showLayer(1);
-      await tick(); if (!alive()) return;
-      const ratios = {};
-      for (const [n, key] of [[2, 'fe'], [3, 'fe2'], [4, 'clay']]) {
-        const Ly = NC.layerRatio(g[key], g.mask, N), u = upscale(rgbaCanvas(Ly), O);
+      await step();
+      const sm = {};
+      const ratio = async (lid, vals, extra) => {
+        const Ly = NC.layerRatio(vals, g.mask, N), u = upscale(rgbaCanvas(Ly), O);
         drawRatioLines(u.x, Ly, k);
-        ratios[key] = Ly;
-        put(n, u.c, legendGeo(n, Ly.stats));
-        await tick(); if (!alive()) return;
-      }
-      const T = NC.layerTargets(ratios.fe.smooth, ratios.fe2.smooth, ratios.clay.smooth, g.mask, comp.data, N);
-      put(5, upscale(rgbaCanvas(T), O).c, legendGeo(5, T.stats));
+        sm[lid] = Ly.smooth;
+        put(lid, u.c, legendGeo(GK[lid], Object.assign({}, Ly.stats, extra || {})));
+        await step();
+      };
+      for (const lid of ['fe', 'fo', 'ferrous', 'gossan', 'clay']) await ratio(lid, g[lid]);
+      const F = NC.crosta(g.refl, g.mask, ['blue', 'red', 'nir', 'swir16'], 'red', 'blue');
+      const H = NC.crosta(g.refl, g.mask, ['blue', 'nir', 'swir16', 'swir22'], 'swir16', 'swir22');
+      g.crostaF = F ? F.score : null; g.crostaH = H ? H.score : null;
+      if (F) await ratio('cF', F.score, { pca: F }); else put('cF', upscale(rgbaCanvas(NC.layerComposite(g.comp, g.mask, N)), O).c, legendGeo(GK.cF, {}));
+      if (H) await ratio('cH', H.score, { pca: H }); else put('cH', upscale(rgbaCanvas(NC.layerComposite(g.comp, g.mask, N)), O).c, legendGeo(GK.cH, {}));
+      const iron = [sm.fe, sm.fo, sm.gossan, sm.cF].filter(Boolean), clay = [sm.clay, sm.cH].filter(Boolean);
+      const V = NC.layerConvergence(iron, clay, g.mask, comp.data, N);
+      put('conv', upscale(rgbaCanvas(V), O).c, legendGeo(GK.conv, V.stats));
       an.status.gs2 = 'ok';
     } catch (e) {
-      if (!alive()) return;
+      if (!alive() || e.message === '__stale') return;
       an.status.gs2 = 'fail';
       an.err.gs2 = (/fetch|network|load failed/i.test(e.message || '') ? 'تعذّر الوصول إلى صور Sentinel-2. تحقق من الاتصال.' : 'تعذّر تحميل صور Sentinel-2: ' + (e.message || 'خطأ'));
     }
-    if (alive()) { if (an.cur <= 5) showLayer(an.cur); else renderAnalysisPanel(); }
+    if (alive()) { if (GEO_LAYERS[an.cur - 1].src === 'gs2') showLayer(an.cur); else renderAnalysisPanel(); }
+  }
+  function drawDepressionLabels(x, D, k) {
+    x.beginPath();
+    for (const s of D.segs) { x.moveTo((s.x1 + 0.5) * k, (s.y1 + 0.5) * k); x.lineTo((s.x2 + 0.5) * k, (s.y2 + 0.5) * k); }
+    x.strokeStyle = 'rgba(5,20,60,.95)'; x.lineWidth = 2; x.stroke();
+    x.direction = 'ltr'; x.textAlign = 'center'; x.font = 'bold 16px "IBM Plex Sans Arabic", system-ui, sans-serif';
+    D.comps.slice(0, 9).forEach((c, i) => {
+      const px = Math.min(500, Math.max(12, c.x * k)), py = Math.min(504, Math.max(16, c.y * k + 6));
+      x.lineWidth = 4; x.strokeStyle = 'rgba(0,0,0,.8)'; x.strokeText(String(i + 1), px, py);
+      x.fillStyle = '#fff'; x.fillText(String(i + 1), px, py);
+    });
   }
   function runGeo(center, side) {
     const id = runId;
@@ -1042,11 +1097,17 @@
     loadDEM(center, side).then(D => {
       if (id !== runId) return;
       A.dem = D;
-      const Ly = NC.layerLineaments(D.E, D.N, D.cs), c = upscale(rgbaCanvas(Ly), 512).c;
-      A.layers[6] = { canvas: c, url: c.toDataURL('image/png'), bounds: D.demBox.bounds, side: D.demSide, legend: legendGeo(6) };
+      const bb = D.demBox.bounds, O = 512, k = O / D.N;
+      const Ly = NC.layerLineaments(D.E, D.N, D.cs), c = upscale(rgbaCanvas(Ly), O).c;
+      A.layers[GK.lin] = { canvas: c, url: c.toDataURL('image/png'), bounds: bb, side: D.demSide, legend: legendGeo(GK.lin) };
+      const Dp = NC.depressions(D.Eext, D.M, D.off, D.N, D.cs, 2, 10000), u = upscale(rgbaCanvas(Dp), O);
+      drawDepressionLabels(u.x, Dp, k);
+      const list = Dp.comps.map(cmp => Object.assign({}, cmp, gridToLL(D, cmp.x, cmp.y)));
+      A.depList = list;
+      A.layers[GK.dep] = { canvas: u.c, url: u.c.toDataURL('image/png'), bounds: bb, side: D.demSide, legend: legendGeo(GK.dep, Object.assign({}, Dp.stats, { list })) };
       A.status.dem = 'ok';
     }).catch(e => { if (id === runId) { A.status.dem = 'fail'; A.err.dem = 'تعذّر تحميل بيانات الارتفاع: ' + (e.message || 'خطأ في الاتصال'); } })
-      .then(() => { if (id === runId) { if (A.cur === 6) showLayer(6); else renderAnalysisPanel(); } });
+      .then(() => { if (id === runId) { if (GEO_LAYERS[A.cur - 1].src === 'dem') showLayer(A.cur); else renderAnalysisPanel(); } });
     runGeoS2(id);
   }
   function s2DateChips() {
@@ -1119,7 +1180,7 @@
     renderAnalysisPanel();
   }
 
-  const WAIT_TEXT = { img: 'جارٍ تحميل صورة القمر الصناعي وتحليلها…', dem: 'جارٍ تحميل بيانات الارتفاع وحساب التضاريس…', s2: 'جارٍ البحث عن أوضح صورة Sentinel-2 حديثة وقراءة قنواتها…', gs2: 'جارٍ البحث عن أوضح صورة Sentinel-2 وقراءة خمس قنوات منها (قد يستغرق دقيقة)…' };
+  const WAIT_TEXT = { img: 'جارٍ تحميل صورة القمر الصناعي وتحليلها…', dem: 'جارٍ تحميل بيانات الارتفاع وحساب التضاريس…', s2: 'جارٍ البحث عن أوضح صورة Sentinel-2 حديثة وقراءة قنواتها…', gs2: 'جارٍ البحث عن أوضح صورة Sentinel-2 وقراءة ست قنوات منها وحساب المؤشرات (قد يستغرق دقيقة)…' };
   const defsOf = an => an && an.mode === 'geo' ? GEO_LAYERS : LAYERS;
   const isS2 = src => src === 's2' || src === 'gs2';
   function renderAnalysisPanel() {
@@ -1145,7 +1206,7 @@
     }
     const any = Object.keys(A.layers).length > 0;
     panel.innerHTML = '<div class="ph"><h2>' + (A.mode === 'geo' ? 'تحليل جيولوجي ' : 'تحليل ') + sideLabel(A.side) + ' <small class="ltr" style="font-weight:400;color:var(--muted)">' + llText(A.center, 5) + '</small></h2><button class="x" data-act="aClose" aria-label="إغلاق التحليل">' + I.close + '</button></div>' +
-      '<div class="strip"' + (A.mode === 'geo' ? ' style="grid-template-columns:repeat(3,minmax(0,1fr))"' : '') + '>' + strip + '</div>' + body +
+      '<div class="strip">' + strip + '</div>' + body +
       '<div class="acts"><button class="btn sm" data-act="kmz"' + (any ? '' : ' disabled') + '>تصدير KMZ</button>' +
       (A.dem ? '<button class="btn sm ghost" data-act="xyz">XYZ للارتفاعات</button>' : '') +
       (A.s2 && (A.status.s2 === 'ok' || A.status.gs2 === 'ok') ? '<button class="btn sm ghost" data-act="s2csv">CSV للمؤشرات</button>' : '') +
@@ -1172,9 +1233,10 @@
       kmz: exportAnalysisKMZ,
       xyz: exportXYZ,
       s2csv: exportS2CSV,
+      goto: () => { const ll = { lat: +b.dataset.lat, lng: +b.dataset.lng }; map.setView([ll.lat, ll.lng], Math.max(map.getZoom(), 17)); openContext(ll, 'منخفض مغلق'); },
       s2date: () => {
         if (!A || !A.s2c) return;
-        if (A.mode === 'geo') { runGeoS2(A.id, +b.dataset.i); if (A.cur <= 5) showLayer(A.cur); else renderAnalysisPanel(); }
+        if (A.mode === 'geo') { runGeoS2(A.id, +b.dataset.i); if (GEO_LAYERS[A.cur - 1].src === 'gs2') showLayer(A.cur); else renderAnalysisPanel(); }
         else { runS2(A.id, +b.dataset.i); if (A.cur >= 7) showLayer(A.cur); else renderAnalysisPanel(); }
       },
       aSave: () => editPlace({ lat: A.center.lat, lng: A.center.lng, name: 'موقع تحليل ' + sideLabel(A.side) }),
@@ -1219,6 +1281,7 @@
     }
     const placemarks = [{ name: 'مركز التحليل', lat: A.center.lat, lng: A.center.lng, color: 'yellow' }];
     if (A.outletLL) placemarks.push({ name: 'أكبر نقطة تجمع لمياه الأمطار', lat: A.outletLL.lat, lng: A.outletLL.lng, color: 'blue' });
+    if (A.depList) A.depList.slice(0, 9).forEach((c, i) => placemarks.push({ name: 'منخفض مغلق ' + (i + 1) + ' · عمق ' + c.depth.toFixed(1) + ' م', lat: c.lat, lng: c.lng, color: 'blue' }));
     const s2note = A.s2 ? ' · طبقات Sentinel-2 من صورة بتاريخ ' + A.s2.f.properties.datetime.slice(0, 10) + ' (يحتوي بيانات Copernicus Sentinel معدّلة)' : '';
     const kml = NC.buildKML({ name: 'المهندس نرسيس — ' + (A.mode === 'geo' ? 'تحليل جيولوجي ' : 'تحليل ') + sideLabel(A.side), description: llText(A.center) + ' · ' + new Date().toLocaleString('ar') + s2note, overlays, placemarks });
     files.unshift({ name: 'doc.kml', data: enc(kml) });
@@ -1239,11 +1302,12 @@
     const r = A && A.s2;
     if (r && r.geo) {
       const g = r.geo, b = r.box, N = r.N, d = r.f.properties.datetime.slice(0, 10);
-      const rows = ['lon,lat,iron_4_2,iron_11_8a,clay_11_12,ndvi,mask,date'];
+      const rows = ['lon,lat,iron_oxide_4_2,ferric_oxide_11_8,ferrous,gossan_11_4,clay_11_12,crosta_F,crosta_H,ndvi,mask,date'];
       for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
         const k = j * N + i, ll = NC.unproject(b.x0 + (i + 0.5) / N * (b.x1 - b.x0), b.y0 + (j + 0.5) / N * (b.y1 - b.y0), b.z);
         const f = v => isNaN(v) || g.mask[k] === 1 || g.mask[k] === 2 ? '' : v.toFixed(4);
-        rows.push(ll.lng.toFixed(7) + ',' + ll.lat.toFixed(7) + ',' + f(g.fe[k]) + ',' + f(g.fe2[k]) + ',' + f(g.clay[k]) + ',' + f(g.ndvi[k]) + ',' + g.mask[k] + ',' + d);
+        rows.push([ll.lng.toFixed(7), ll.lat.toFixed(7), f(g.fe[k]), f(g.fo[k]), f(g.ferrous[k]), f(g.gossan[k]), f(g.clay[k]),
+          g.crostaF ? f(g.crostaF[k]) : '', g.crostaH ? f(g.crostaH[k]) : '', f(g.ndvi[k]), g.mask[k], d].join(','));
       }
       saveFile(new Blob([rows.join('\n') + '\n'], { type: 'text/csv' }), 'narsis-geology-' + d + '.csv');
       toast('العمود mask: 0 صالح، 1 غيوم، 2 بلا بيانات، 3 نبات، 4 ماء. القيم خام بلا تنعيم، جاهزة لـ Surfer.', 6000);
@@ -1404,7 +1468,7 @@
       '<ol class="steps"><li>ابحث في الشريط العلوي باسم مكان، أو الصق إحداثيات أو رابط خرائط Google.</li>' +
       '<li><b>اضغط مطولاً</b> على أي نقطة في الخريطة: حلّلها، أو ضع دبوساً، أو اجعلها هدفاً تمشي إليه بالبوصلة.</li>' +
       '<li>في التحليل اختر حجم المربع، ثم تنقّل بين الطبقات الثماني (ومنها NDVI والرطوبة من Sentinel-2) وحرّك الشفافية لتقارنها بالصورة.</li>' +
-      '<li>«الوضع الجيولوجي» يحلل مساحات من 1 إلى 5 كم: أنواع الصخور، أكاسيد الحديد، معادن الطين، والصدوع.</li>' +
+      '<li>«الوضع الجيولوجي» يحلل مساحات من 1 إلى 5 كم في 11 طبقة: أنواع الصخور، أكاسيد الحديد والقبعة الحديدية، معادن الطين، تقنية Crosta، تقاطع المؤشرات، الصدوع، والمنخفضات المغلقة. كلها لسطح الأرض فقط.</li>' +
       '<li>أداة <b>القياس</b> تحسب المسافة والمساحة بالمتر المربع والدونم والهكتار.</li>' +
       '<li>صدّر النتائج بصيغة KMZ لـ Google Earth، أو XYZ لـ Surfer وGlobal Mapper.</li></ol>' +
       '<div class="honest"><b>بصراحة:</b> صور الأقمار الصناعية ترى سطح الأرض فقط: النبات والتربة والخطوط والتضاريس. لا ترى ما تحت التراب، ولا يوجد تطبيق هاتف يكشف الذهب أو الآثار المدفونة. والتنقيب عن الآثار دون ترخيص مخالف للقانون في سوريا ومعظم الدول.</div>' +
@@ -1416,7 +1480,8 @@
     const block = (title, defs) => '<h3 style="font-size:15px;margin:12px 0 4px">' + title + '</h3><div class="list">' + defs.map((m, i) =>
       '<div class="item" style="display:block"><b>' + (i + 1) + ' · ' + m.name + '</b> <small class="muted">' + SRC_NAME[m.src] + '</small>' +
       '<p style="margin:6px 0">' + m.what + '</p><p style="margin:6px 0">' + m.read + '</p><p class="muted" style="margin:6px 0">' + m.limit + '</p></div>').join('') + '</div>';
-    openSheet(sheetHead('شرح الطبقات') + block('تحليل الأرض', LAYERS) + block('الوضع الجيولوجي', GEO_LAYERS));
+    openSheet(sheetHead('شرح الطبقات') + block('تحليل الأرض', LAYERS) + block('الوضع الجيولوجي', GEO_LAYERS) +
+      '<p class="note"><b>كيف تستخدم النتائج بأمانة:</b> كل الطبقات الجيولوجية تقيس سطح الأرض فقط، وقيمها نسبية داخل المربع. لا يوجد قمر صناعي يكشف الذهب أو المدافن أو الفراغات تحت الأرض. الطبقات تساعدك على اختيار أماكن تستحق زيارة جيولوجي وأخذ عينات، أما التنقيب الفعلي فيحتاج ترخيصاً من الجهات المختصة في بلدك.</p>');
   }
   function openAbout() {
     openSheet(sheetHead('عن المهندس نرسيس') +
@@ -1425,7 +1490,8 @@
       '<li>صور الأقمار الصناعية: Esri World Imagery (Esri، Maxar، Earthstar Geographics).</li>' +
       '<li>الخرائط: OpenStreetMap وOpenTopoMap.</li>' +
       '<li>الارتفاعات: Terrain Tiles على AWS Open Data (من Mapzen، تجمع SRTM وغيرها)، بدقة نحو 30 م في معظم المناطق.</li>' +
-      '<li>مؤشرا NDVI والرطوبة: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
+      '<li>مؤشرا NDVI والرطوبة والطبقات الجيولوجية: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
+      '<li>طرق الحساب الجيولوجي: نسب Sentinel-2 التي اقترحها van der Meer وزملاؤه (2014)، وتقنية Crosta لاختيار المكونات الرئيسية (Crósta وMoore 1989، Loughlin 1991)، وطريقة «الملء والطرح» لكشف المنخفضات المغلقة من نموذج الارتفاع.</li>' +
       '<li>البحث بالأسماء: Nominatim من OpenStreetMap.</li>' +
       '<li>مكتبة الخرائط: Leaflet.</li></ul>' +
       '<h3 style="font-size:15px">حدود الدقة</h3><p class="muted">GPS الهاتف بين ±3 و±20 م عادة. صور الأقمار قد يكون عمرها سنوات. بيانات الارتفاع للتضاريس العامة فقط، ولا تغني عن رفع مساحي للأعمال الهندسية.</p>');
