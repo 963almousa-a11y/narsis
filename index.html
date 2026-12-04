@@ -156,6 +156,28 @@ header{position:fixed;top:0;inset-inline:0;z-index:20;padding:calc(var(--st) + 8
 .seg{display:inline-flex;background:rgba(255,255,255,.07);border-radius:12px;padding:3px}
 .seg button{padding:7px 14px;border-radius:9px;font-size:14px}
 .seg button.on{background:var(--gold);color:#1d1606;font-weight:700}
+.seg.tools{display:flex;width:100%;margin:2px 0 8px}
+.seg.tools button{flex:1;padding:7px 4px;font-size:13.5px}
+.scenes{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none;margin:4px 0 2px}
+.scenes::-webkit-scrollbar{display:none}
+.scene{flex:none;width:84px;border-radius:12px;background:rgba(255,255,255,.07);border:2px solid transparent;padding:4px 4px 5px;text-align:center;line-height:1.25;font-size:12.5px;color:inherit}
+.scene .th{display:grid;place-items:center;width:72px;height:54px;margin:0 auto 3px;border-radius:8px;background:#0e1a13;overflow:hidden;font-size:22px;color:var(--gold)}
+.scene .th img{width:100%;height:100%;object-fit:cover;display:block}
+.scene small{display:block;color:var(--muted);font-size:11.5px}
+.scene.on{border-color:var(--gold);background:rgba(216,178,94,.14)}
+.scene.cmp{border-color:#6fb7ff}
+.vrow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}
+.vlist{display:grid;gap:6px}
+.vitem{display:block;width:100%;text-align:right;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid transparent;line-height:1.45;color:inherit}
+.vitem.on{border-color:var(--gold);background:rgba(216,178,94,.12)}
+.vitem small{display:block;color:var(--muted);font-size:12.5px}
+.sh{font-size:14.5px;margin:14px 0 6px;color:var(--gold)}
+.fx{width:100%;height:44px;border-radius:12px;background:rgba(255,255,255,.08);color:inherit;border:1px solid rgba(255,255,255,.18);padding:0 12px;font:15px ui-monospace,Menlo,monospace;margin-top:4px}
+.tschart{width:100%;height:auto;display:block;margin:8px 0}
+.sw{display:inline-block;width:14px;height:14px;border-radius:4px;flex:none}
+.clsrow{display:flex;align-items:center;gap:8px;font-size:13.5px;margin:4px 0}
+.bt{width:100%;font-size:12.5px;border-collapse:collapse;margin-top:6px}
+.bt td{padding:4px;border-bottom:1px solid rgba(255,255,255,.08)}
 .prog{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px;margin:8px 0}
 .spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.2);border-top-color:var(--gold);animation:rot 1s linear infinite;flex:none}
 @keyframes rot{to{transform:rotate(360deg)}}
@@ -185,6 +207,7 @@ nav button.on{color:var(--gold2)}
 .chip{padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.07);border:1px solid transparent;line-height:1.2;text-align:center}
 .chip small{display:block;color:var(--muted);font-size:11.5px}
 .chip.on{border-color:var(--gold);background:rgba(216,178,94,.18)}
+.chip:disabled{opacity:.45}
 label.f{display:block;margin-top:10px;font-size:13.5px;color:var(--muted)}
 label.f input,label.f textarea{display:block;width:100%;margin-top:4px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.07);padding:10px 12px;font-size:16px}
 .steps{margin:10px 0;padding-inline-start:22px}
@@ -203,7 +226,7 @@ label.f input,label.f textarea{display:block;width:100%;margin-top:4px;border-ra
 <div id="fatal" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=1.3"></script>
-<script src="app.js?v=1.3"></script>
+<script src="core.js?v=1.4"></script>
+<script src="app.js?v=1.4"></script>
 </body>
 </html>

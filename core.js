@@ -1211,9 +1211,374 @@
     return e;
   }
 
+  /* ---------- استوديو الأقمار: القنوات، المؤشرات، المعادلات، التغيّر، التصنيف، GeoTIFF ---------- */
+  // قنوات Sentinel-2 L2A ومفاتيحها في فهرس Earth Search (الطول الموجي المركزي بالنانومتر والدقة بالمتر)
+  const S2_BANDS = {
+    B1: { key: 'coastal', nm: 443, res: 60, name: 'الساحلي' },
+    B2: { key: 'blue', nm: 490, res: 10, name: 'الأزرق' },
+    B3: { key: 'green', nm: 560, res: 10, name: 'الأخضر' },
+    B4: { key: 'red', nm: 665, res: 10, name: 'الأحمر' },
+    B5: { key: 'rededge1', nm: 705, res: 20, name: 'الحافة الحمراء 1' },
+    B6: { key: 'rededge2', nm: 740, res: 20, name: 'الحافة الحمراء 2' },
+    B7: { key: 'rededge3', nm: 783, res: 20, name: 'الحافة الحمراء 3' },
+    B8: { key: 'nir', nm: 842, res: 10, name: 'تحت الأحمر القريب' },
+    B8A: { key: 'nir08', nm: 865, res: 20, name: 'تحت الأحمر القريب الضيق' },
+    B9: { key: 'nir09', nm: 945, res: 60, name: 'بخار الماء' },
+    B11: { key: 'swir16', nm: 1610, res: 20, name: 'تحت الأحمر القصير 1' },
+    B12: { key: 'swir22', nm: 2190, res: 20, name: 'تحت الأحمر القصير 2' }
+  };
+  const BAND_ALIAS = { coastal: 'B1', blue: 'B2', green: 'B3', red: 'B4', re1: 'B5', re2: 'B6', re3: 'B7', nir: 'B8', nir08: 'B8A', swir1: 'B11', swir2: 'B12' };
+
+  const S2_COMBOS = [
+    { id: 'natural', name: 'ألوان طبيعية', bands: ['B4', 'B3', 'B2'], what: 'كما تراه العين تقريباً.' },
+    { id: 'false', name: 'ألوان كاذبة للنبات', bands: ['B8', 'B4', 'B3'], what: 'النبات الحي أحمر ساطع، والمباني زرقاء رمادية، والماء داكن.' },
+    { id: 'agri', name: 'زراعة', bands: ['B11', 'B8', 'B2'], what: 'المحاصيل الصحية خضراء زاهية، والتربة العارية بنية أو بنفسجية.' },
+    { id: 'swir', name: 'الأشعة القصيرة', bands: ['B12', 'B8A', 'B4'], what: 'يُظهر الرطوبة: النبات أخضر، والتربة الجافة بنية، والماء أسود.' },
+    { id: 'geology', name: 'جيولوجيا', bands: ['B12', 'B11', 'B2'], what: 'يبرز اختلاف الصخور والتربة في الأراضي الجرداء.' },
+    { id: 'urban', name: 'المدن', bands: ['B12', 'B11', 'B4'], what: 'المناطق المبنية والطرق بألوان بنفسجية ورمادية واضحة.' },
+    { id: 'landwater', name: 'أرض وماء', bands: ['B8', 'B11', 'B4'], what: 'يفصل اليابسة عن الماء بوضوح، ويُظهر حدود البرك والسدود.' },
+    { id: 'atmo', name: 'اختراق الضباب', bands: ['B12', 'B11', 'B8A'], what: 'يرى عبر الدخان والضباب الخفيف، والحرائق النشطة فيه ساطعة.' }
+  ];
+  // كل مؤشر معادلة نصية تُحسب بالمفسّر نفسه الذي تُحسب به المعادلات الخاصة
+  const S2_INDICES = [
+    { id: 'ndvi', abbr: 'NDVI', g: 'veg', name: 'كثافة النبات', f: '(B8-B4)/(B8+B4)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+      what: 'أشهر مؤشر للنبات: فوق 0.5 نبات كثيف، وقرب الصفر تربة أو صخر، وتحت الصفر ماء.' },
+    { id: 'evi', abbr: 'EVI', g: 'veg', name: 'النبات المحسّن', f: '2.5*(B8-B4)/(B8+6*B4-7.5*B2+1)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+      what: 'مثل NDVI لكنه لا يتشبع فوق النبات الكثيف، ويقل فيه أثر الغلاف الجوي.' },
+    { id: 'savi', abbr: 'SAVI', g: 'veg', name: 'النبات مع تصحيح التربة', f: '1.5*(B8-B4)/(B8+B4+0.5)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+      what: 'أنسب من NDVI حين يكون النبات متفرقاً والتربة ظاهرة، كالمراعي والبادية.' },
+    { id: 'msavi', abbr: 'MSAVI', g: 'veg', name: 'النبات المتفرق', f: '(2*B8+1-sqrt((2*B8+1)^2-8*(B8-B4)))/2', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+      what: 'يضبط تصحيح التربة تلقائياً، ويناسب بدايات نمو المحاصيل.' },
+    { id: 'gndvi', abbr: 'GNDVI', g: 'veg', name: 'الكلوروفيل', f: '(B8-B3)/(B8+B3)', lo: -0.2, hi: 1, ramp: 'ndvi', kind: 'nd',
+      what: 'أحسّ من NDVI بتركيز الكلوروفيل، ويفيد في متابعة التسميد في مراحل النمو المتقدمة.' },
+    { id: 'ndre', abbr: 'NDRE', g: 'veg', name: 'الحافة الحمراء', f: '(B8A-B5)/(B8A+B5)', lo: -0.1, hi: 0.7, ramp: 'ndvi', kind: 'nd',
+      what: 'يقيس صحة النبات بقنوات الحافة الحمراء، ويكشف الإجهاد مبكراً في المحاصيل الكثيفة. دقته 20 م.' },
+    { id: 'cire', abbr: 'CIre', g: 'veg', name: 'مؤشر الكلوروفيل', f: 'B7/B5-1', lo: 0, hi: 5, ramp: 'ndvi', kind: 'ratio',
+      what: 'يرتبط بكمية الكلوروفيل في الأوراق؛ القيم الأعلى نبات أكثر خضرة. دقته 20 م.' },
+    { id: 'ndmi', abbr: 'NDMI', g: 'water', name: 'رطوبة النبات', f: '(B8A-B11)/(B8A+B11)', lo: -0.6, hi: 0.6, ramp: 'water', kind: 'nd',
+      what: 'يقيس الماء داخل أوراق النبات: القيم المنخفضة نبات عطِش أو تربة جافة. دقته 20 م.' },
+    { id: 'ndwi', abbr: 'NDWI', g: 'water', name: 'المسطحات المائية', f: '(B3-B8)/(B3+B8)', lo: -0.8, hi: 0.6, ramp: 'water', kind: 'nd',
+      what: 'يُبرز الماء المكشوف: فوق الصفر غالباً ماء، كالبرك والسدود والأنهار.' },
+    { id: 'mndwi', abbr: 'MNDWI', g: 'water', name: 'الماء المعدّل', f: '(B3-B11)/(B3+B11)', lo: -0.8, hi: 0.8, ramp: 'water', kind: 'nd',
+      what: 'أدق من NDWI في فصل الماء عن المباني، ويُبرز الثلج أيضاً.' },
+    { id: 'ndci', abbr: 'NDCI', g: 'water', name: 'الطحالب في الماء', f: '(B5-B4)/(B5+B4)', lo: -0.2, hi: 0.4, ramp: 'rainbow', kind: 'nd',
+      what: 'للمسطحات المائية فقط: يرتفع مع الكلوروفيل والطحالب في الماء.' },
+    { id: 'nbr', abbr: 'NBR', g: 'land', name: 'آثار الحرائق', f: '(B8-B12)/(B8+B12)', lo: -0.5, hi: 1, ramp: 'ndvi', kind: 'nd',
+      what: 'تنخفض قيمته بشدة في الأرض المحروقة؛ قارن تاريخين قبل الحريق وبعده لقياس شدته.' },
+    { id: 'ndbi', abbr: 'NDBI', g: 'land', name: 'المناطق المبنية', f: '(B11-B8)/(B11+B8)', lo: -0.5, hi: 0.4, ramp: 'rainbow', kind: 'nd',
+      what: 'يرتفع فوق المباني والطرق والتربة الجافة، وينخفض فوق النبات والماء.' },
+    { id: 'bsi', abbr: 'BSI', g: 'land', name: 'التربة العارية', f: '((B11+B4)-(B8+B2))/((B11+B4)+(B8+B2))', lo: -0.4, hi: 0.4, ramp: 'soil', kind: 'nd',
+      what: 'يُبرز التربة المكشوفة والحقول المحروثة؛ القيم السالبة نبات.' },
+    { id: 'ndti', abbr: 'NDTI', g: 'land', name: 'بقايا المحاصيل', f: '(B11-B12)/(B11+B12)', lo: -0.1, hi: 0.3, ramp: 'rainbow', kind: 'nd',
+      what: 'يرتفع حيث تبقى بقايا المحاصيل على سطح الحقل بعد الحصاد.' },
+    { id: 'iron', abbr: '4/2', g: 'geo', name: 'أكاسيد الحديد', f: 'B4/B2', ramp: 'rainbow', kind: 'ratio',
+      what: 'ترتفع فوق الصخور والتربة الغنية بأكاسيد الحديد، وكذلك فوق التربة الحمراء والطوب.' },
+    { id: 'ferric', abbr: '11/8', g: 'geo', name: 'أكاسيد الحديديك', f: 'B11/B8', ramp: 'rainbow', kind: 'ratio',
+      what: 'من نسب Sentinel-2 الجيولوجية لأكاسيد الحديديك، وتتأثر بالرطوبة والنبات الجاف.' },
+    { id: 'ferrous', abbr: 'Fe2', g: 'geo', name: 'الحديدوز', f: 'B12/B8+B3/B4', ramp: 'rainbow', kind: 'ratio',
+      what: 'يرتفع فوق الصخور الداكنة الغنية بالحديد كالبازلت، فهو مؤشر لنوع الصخر.' },
+    { id: 'gossan', abbr: '11/4', g: 'geo', name: 'القبعة الحديدية', f: 'B11/B4', ramp: 'rainbow', kind: 'ratio',
+      what: 'ترتفع فوق القبعات الحديدية الصدئة، وكذلك فوق التربة الحمراء والصخور الرسوبية الحديدية.' },
+    { id: 'clay', abbr: '11/12', g: 'geo', name: 'معادن الطين', f: 'B11/B12', ramp: 'rainbow', kind: 'ratio',
+      what: 'ترتفع فوق معادن الطين والهيدروكسيل، وكذلك فوق الجبس والأتربة الطينية العادية.' }
+  ];
+  const INDEX_GROUPS = [['veg', 'النبات'], ['water', 'الماء والرطوبة'], ['land', 'التربة والمدن والحرائق'], ['geo', 'الجيولوجيا']];
+  const RAMP_SOIL = ramp([[0, 30, 110, 50], [0.45, 200, 210, 150], [0.55, 236, 222, 170], [1, 150, 78, 30]]);
+  const RAMP_DIVERGE = ramp([[0, 190, 25, 30], [0.25, 240, 130, 90], [0.5, 238, 238, 232], [0.75, 110, 190, 110], [1, 20, 120, 50]]);
+  const RAMPS = { ndvi: RAMP_NDVI, water: RAMP_NDWI, rainbow: RAMP_RAINBOW, soil: RAMP_SOIL, diverge: RAMP_DIVERGE };
+
+  /** مفسّر معادلات آمن (بلا eval): أرقام، قنوات B1…B12 وB8A، + − × ÷ ^، أقواس، sqrt abs log exp min max */
+  const FNS = { sqrt: [1, Math.sqrt], abs: [1, Math.abs], log: [1, Math.log], exp: [1, Math.exp], min: [2, Math.min], max: [2, Math.max] };
+  function compileFormula(src) {
+    const s = normDigits(String(src == null ? '' : src)).replace(/[×✕]/g, '*').replace(/÷/g, '/').replace(/[−–]/g, '-').replace(/،/g, ',').trim();
+    if (!s) throw new Error('اكتب معادلة أولاً، مثل (B8-B4)/(B8+B4)');
+    const re = /\s*(?:(\d+(?:\.\d*)?|\.\d+)|(B(?:8A|1[0-2]|0?[1-9]))(?![A-Za-z0-9])|([A-Za-z_][A-Za-z0-9_]*)|([-+*/^(),]))/iy;
+    const toks = [];
+    let pos = 0;
+    while (pos < s.length) {
+      re.lastIndex = pos;
+      const m = re.exec(s);
+      if (!m) throw new Error('رمز غير مفهوم: «' + s.slice(pos).trim().slice(0, 8) + '»');
+      if (m[1] != null) toks.push({ t: 'num', v: parseFloat(m[1]) });
+      else if (m[2]) {
+        const raw = m[2].toUpperCase(), id = raw === 'B8A' ? 'B8A' : 'B' + parseInt(raw.slice(1), 10);
+        if (!S2_BANDS[id]) throw new Error('القناة ' + id + ' غير موجودة في صور L2A');
+        toks.push({ t: 'band', v: id });
+      } else if (m[3]) {
+        const w = m[3].toLowerCase();
+        if (BAND_ALIAS[w]) toks.push({ t: 'band', v: BAND_ALIAS[w] });
+        else if (FNS[w]) toks.push({ t: 'fn', v: w });
+        else if (/^b(8a|\d+)$/.test(w)) throw new Error('القناة ' + m[3].toUpperCase() + ' غير موجودة في صور L2A');
+        else throw new Error('كلمة غير معروفة: «' + m[3] + '»');
+      } else toks.push({ t: 'op', v: m[4] });
+      pos = re.lastIndex;
+    }
+    let p = 0;
+    const bands = new Set(), peek = () => toks[p], isOp = v => toks[p] && toks[p].t === 'op' && toks[p].v === v;
+    const need = v => { if (!isOp(v)) throw new Error(v === ')' ? 'قوس غير مغلق' : 'متوقع «' + v + '»'); p++; };
+    const bin = (a, b, f) => V => { const x = a(V), y = b(V); return i => f(x(i), y(i)); };
+    function expr() {
+      let n = term();
+      while (isOp('+') || isOp('-')) { const o = toks[p++].v, r = term(); n = bin(n, r, o === '+' ? (x, y) => x + y : (x, y) => x - y); }
+      return n;
+    }
+    function term() {
+      let n = unary();
+      while (isOp('*') || isOp('/')) { const o = toks[p++].v, r = unary(); n = bin(n, r, o === '*' ? (x, y) => x * y : (x, y) => x / y); }
+      return n;
+    }
+    function unary() {
+      if (isOp('-')) { p++; const a = unary(); return V => { const x = a(V); return i => -x(i); }; }
+      if (isOp('+')) { p++; return unary(); }
+      return power();
+    }
+    function power() {
+      const b = primary();
+      if (isOp('^')) { p++; const e = unary(); return bin(b, e, Math.pow); }
+      return b;
+    }
+    function primary() {
+      const k = peek();
+      if (!k) throw new Error('المعادلة ناقصة');
+      if (k.t === 'num') { p++; const c = k.v; return () => () => c; }
+      if (k.t === 'band') { p++; bands.add(k.v); const id = k.v; return V => { const a = V[id]; return i => a[i]; }; }
+      if (k.t === 'fn') {
+        p++; need('(');
+        const args = [expr()];
+        while (isOp(',')) { p++; args.push(expr()); }
+        need(')');
+        const [ar, f] = FNS[k.v];
+        if (ar === 1 && args.length !== 1) throw new Error('الدالة ' + k.v + ' تأخذ قيمة واحدة');
+        if (ar === 2 && args.length < 2) throw new Error('الدالة ' + k.v + ' تحتاج قيمتين على الأقل');
+        return V => { const xs = args.map(a => a(V)); return xs.length === 1 ? i => f(xs[0](i)) : i => f(...xs.map(x => x(i))); };
+      }
+      if (isOp('(')) { p++; const n = expr(); need(')'); return n; }
+      throw new Error('رمز في غير مكانه: «' + k.v + '»');
+    }
+    const root = expr();
+    if (p < toks.length) throw new Error(isOp(')') ? 'قوس زائد' : 'رمز في غير مكانه: «' + toks[p].v + '»');
+    if (!bands.size) throw new Error('المعادلة لا تستخدم أي قناة');
+    return { src: s, bands: [...bands].sort((a, b) => parseFloat(a.slice(1)) - parseFloat(b.slice(1))), mk: root };
+  }
+
+  /** انعكاسية سطحية من القيم الخام؛ صفر = بلا بيانات */
+  function s2Reflectance(dn, cal) {
+    const out = new Float32Array(dn.length);
+    for (let i = 0; i < dn.length; i++) out[i] = dn[i] ? Math.max(dn[i] * cal.scale + cal.offset, 1e-4) : NaN;
+    return out;
+  }
+  /** قناع: 0 صالح، 1 غيوم أو ظلال، 2 بلا بيانات */
+  function maskFrom(scl, refls) {
+    const n = scl.length, m = new Uint8Array(n);
+    let cloud = 0, nod = 0;
+    for (let i = 0; i < n; i++) {
+      let v = scl[i] === 0 ? 2 : SCL_BAD.has(scl[i]) ? 1 : 0;
+      if (v !== 2) for (const r of refls) if (isNaN(r[i])) { v = 2; break; }
+      m[i] = v;
+      if (v === 2) nod++; else if (v === 1) cloud++;
+    }
+    const valid = n - nod;
+    return { mask: m, cloudShare: valid ? cloud / valid : 1, validShare: valid / n };
+  }
+  function evalFormula(F, V, mask) {
+    const n = mask.length, out = new Float32Array(n), f = F.mk(V);
+    for (let i = 0; i < n; i++) {
+      if (mask[i]) { out[i] = NaN; continue; }
+      const v = f(i);
+      out[i] = Number.isFinite(v) ? v : NaN;
+    }
+    return out;
+  }
+  function summarize(vals) {
+    const s = validSorted(vals), n = s.length;
+    if (!n) return { n: 0 };
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += s[i];
+    return { n, mean: sum / n, p2: quant(s, 0.02), p50: quant(s, 0.5), p98: quant(s, 0.98), min: s[0], max: s[n - 1] };
+  }
+  /** طبقة قيم مفردة: تدرّج على مجال ثابت أو تمديد تلقائي (2%–98%)، الغيوم مخططة وما خارج الصورة شفاف */
+  function layerScalar(vals, mask, N, o) {
+    const st = summarize(vals), out = new Uint8ClampedArray(N * N * 4), rp = RAMPS[o.ramp] || RAMP_RAINBOW;
+    let lo = o.lo, hi = o.hi;
+    if (o.auto || lo == null || hi == null) { lo = st.n ? st.p2 : 0; hi = st.n ? st.p98 : 1; }
+    if (!(hi - lo > 1e-6)) { const c = (lo + hi) / 2; lo = c - 0.05; hi = c + 0.05; }
+    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+      const m = mask[p];
+      if (m) { paintMask(out, i, m === 1 ? 1 : 2, p % N, (p / N) | 0); continue; }
+      const v = vals[p];
+      if (isNaN(v)) { out[i + 3] = 0; continue; }
+      const c = rp(clamp((v - lo) / (hi - lo), 0, 1));
+      out[i] = c[0]; out[i + 1] = c[1]; out[i + 2] = c[2]; out[i + 3] = 255;
+    }
+    return { w: N, h: N, data: out, stats: Object.assign(st, { lo, hi }) };
+  }
+  /** تركيب ألوان: تمديد كل قناة بين 2% و98% من البكسلات الصافية */
+  function layerRGB(r, g, b, mask, N) {
+    const n = N * N, out = new Uint8ClampedArray(n * 4);
+    let clear = 0;
+    for (let i = 0; i < n; i++) if (!mask[i]) clear++;
+    const use = clear > n * 0.05 ? i => !mask[i] : i => mask[i] !== 2;
+    const rng = ch => {
+      const a = [];
+      for (let i = 0; i < n; i++) if (use(i) && !isNaN(ch[i])) a.push(ch[i]);
+      const s = Float32Array.from(a).sort();
+      const lo = s.length ? quant(s, 0.02) : 0, hi = s.length ? quant(s, 0.98) : 0.3;
+      return [lo, hi - lo > 1e-6 ? hi - lo : 1e-6];
+    };
+    const R = rng(r), G = rng(g), B = rng(b);
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      if (mask[p] === 2) { out[i + 3] = 0; continue; }
+      out[i] = 255 * Math.pow(clamp((r[p] - R[0]) / R[1], 0, 1), 0.9);
+      out[i + 1] = 255 * Math.pow(clamp((g[p] - G[0]) / G[1], 0, 1), 0.9);
+      out[i + 2] = 255 * Math.pow(clamp((b[p] - B[0]) / B[1], 0, 1), 0.9);
+      out[i + 3] = 255;
+    }
+    return { w: N, h: N, data: out, stats: { r: R, g: G, b: B } };
+  }
+  /** التغيّر بين تاريخين: فرق مطلق للمؤشرات المعيارية، ونسبي للنسب. العتبة تحدد «التغيّر الواضح» */
+  function changeLayer(older, newer, mOld, mNew, N, kind, thr) {
+    const n = N * N, d = new Float32Array(n), out = new Uint8ClampedArray(n * 4);
+    const t = thr || 0.1;
+    for (let i = 0; i < n; i++) {
+      const a = older[i], b = newer[i];
+      d[i] = mOld[i] || mNew[i] || isNaN(a) || isNaN(b) ? NaN : kind === 'ratio' ? (b - a) / Math.max(Math.abs(a), 1e-6) : b - a;
+    }
+    const st = summarize(d);
+    const span = Math.max(st.n ? Math.max(Math.abs(st.p2), Math.abs(st.p98)) : 0, 2 * t);
+    let loss = 0, gain = 0;
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      const v = d[p];
+      if (isNaN(v)) {
+        const m = mOld[p] === 2 || mNew[p] === 2 ? 2 : 1;
+        paintMask(out, i, m, p % N, (p / N) | 0);
+        continue;
+      }
+      const c = RAMP_DIVERGE(clamp(v / span / 2 + 0.5, 0, 1));
+      if (Math.abs(v) < t) { out[i] = out[i + 1] = out[i + 2] = 205 + 0.15 * (c[0] - 205); out[i + 3] = 150; }
+      else { out[i] = c[0]; out[i + 1] = c[1]; out[i + 2] = c[2]; out[i + 3] = 255; if (v < 0) loss++; else gain++; }
+    }
+    const v = st.n || 1;
+    return { w: N, h: N, data: out, d, stats: Object.assign(st, { span, thr: t, loss: loss / v, gain: gain / v }) };
+  }
+
+  /** مولّد أرقام عشوائية ثابت البذرة حتى تعطي نفس الصورة نفس التصنيف */
+  function rng32(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
+  /** تصنيف تلقائي (k-means مع بداية ++k) على قيم معيارية، يعيد رقم الفئة لكل بكسل (255 = مقنّع) */
+  function kmeans(feats, mask, k, o) {
+    o = Object.assign({ iters: 25, sample: 20000, seed: 7 }, o || {});
+    const n = mask.length, d = feats.length, idx = [];
+    for (let i = 0; i < n; i++) if (!mask[i] && feats.every(f => Number.isFinite(f[i]))) idx.push(i);
+    const labels = new Uint8Array(n).fill(255);
+    if (idx.length < k * 10) return { labels, k: 0, counts: [], centers: [] };
+    const mu = new Float64Array(d), sd = new Float64Array(d);
+    for (let j = 0; j < d; j++) {
+      let s = 0, s2 = 0;
+      for (const i of idx) { s += feats[j][i]; s2 += feats[j][i] * feats[j][i]; }
+      mu[j] = s / idx.length; sd[j] = Math.sqrt(Math.max(s2 / idx.length - mu[j] * mu[j], 1e-12));
+    }
+    const z = (i, j) => (feats[j][i] - mu[j]) / sd[j], rnd = rng32(o.seed);
+    let samp = idx;
+    if (idx.length > o.sample) { samp = []; const step = idx.length / o.sample; for (let t = 0; t < o.sample; t++) samp.push(idx[Math.floor(t * step + rnd() * step)]); }
+    const S = samp.length, X = new Float64Array(S * d);
+    samp.forEach((i, t) => { for (let j = 0; j < d; j++) X[t * d + j] = z(i, j); });
+    const C = new Float64Array(k * d), dist2 = (t, c) => { let s = 0; for (let j = 0; j < d; j++) { const q = X[t * d + j] - C[c * d + j]; s += q * q; } return s; };
+    // ++k: كل مركز جديد يُختار باحتمال يتناسب مع مربع بعده عن أقرب مركز
+    const first = Math.floor(rnd() * S); for (let j = 0; j < d; j++) C[j] = X[first * d + j];
+    const D = new Float64Array(S).fill(Infinity);
+    for (let c = 1; c < k; c++) {
+      let tot = 0;
+      for (let t = 0; t < S; t++) { D[t] = Math.min(D[t], dist2(t, c - 1)); tot += D[t]; }
+      let r = rnd() * tot, pick = S - 1;
+      for (let t = 0; t < S; t++) { r -= D[t]; if (r <= 0) { pick = t; break; } }
+      for (let j = 0; j < d; j++) C[c * d + j] = X[pick * d + j];
+    }
+    const lab = new Int32Array(S);
+    for (let it = 0; it < o.iters; it++) {
+      let moved = 0;
+      for (let t = 0; t < S; t++) {
+        let best = 0, bd = Infinity;
+        for (let c = 0; c < k; c++) { const q = dist2(t, c); if (q < bd) { bd = q; best = c; } }
+        if (lab[t] !== best) { lab[t] = best; moved++; }
+      }
+      const sum = new Float64Array(k * d), cnt = new Int32Array(k);
+      for (let t = 0; t < S; t++) { cnt[lab[t]]++; for (let j = 0; j < d; j++) sum[lab[t] * d + j] += X[t * d + j]; }
+      for (let c = 0; c < k; c++) if (cnt[c]) for (let j = 0; j < d; j++) C[c * d + j] = sum[c * d + j] / cnt[c];
+      if (it > 0 && moved === 0) break;
+    }
+    const counts = new Array(k).fill(0), raw = Array.from({ length: k }, () => new Float64Array(d));
+    for (const i of idx) {
+      let best = 0, bd = Infinity;
+      for (let c = 0; c < k; c++) { let s = 0; for (let j = 0; j < d; j++) { const q = z(i, j) - C[c * d + j]; s += q * q; } if (s < bd) { bd = s; best = c; } }
+      labels[i] = best; counts[best]++;
+      for (let j = 0; j < d; j++) raw[best][j] += feats[j][i];
+    }
+    const centers = raw.map((r, c) => Array.from(r, v => counts[c] ? v / counts[c] : NaN));
+    return { labels, k, counts, centers, valid: idx.length };
+  }
+  function layerClasses(labels, colors, N) {
+    const out = new Uint8ClampedArray(N * N * 4);
+    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+      const l = labels[p];
+      if (l === 255 || !colors[l]) { out[i + 3] = 0; continue; }
+      out[i] = colors[l][0]; out[i + 1] = colors[l][1]; out[i + 2] = colors[l][2]; out[i + 3] = 255;
+    }
+    return { w: N, h: N, data: out };
+  }
+
+  /** هل تقع النقطة داخل مضلع GeoJSON (Polygon أو MultiPolygon)؟ */
+  function pointInGeom(g, lng, lat) {
+    if (!g) return false;
+    const ring = r => { let ins = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, yi] = r[i], [xj, yj] = r[j]; if ((yi > lat) !== (yj > lat) && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi) ins = !ins; } return ins; };
+    const poly = P => ring(P[0]) && !P.slice(1).some(ring);
+    if (g.type === 'Polygon') return poly(g.coordinates);
+    if (g.type === 'MultiPolygon') return g.coordinates.some(poly);
+    return false;
+  }
+  /** حدود مربع مركاتور بالمتر (EPSG:3857): y0 الحافة الشمالية */
+  function boxMercator(box) {
+    const W = TILE * Math.pow(2, box.z), C = 2 * Math.PI * R_WGS;
+    return { x0: box.x0 / W * C - C / 2, x1: box.x1 / W * C - C / 2, y0: C / 2 - box.y0 / W * C, y1: C / 2 - box.y1 / W * C };
+  }
+  /** GeoTIFF أحادي القناة (float32، غير مضغوط) يفتحه QGIS وGlobal Mapper وSurfer؛ القيم المفقودة −9999 */
+  function writeGeoTIFF(o) {
+    const w = o.w, h = o.h, nodata = o.nodata != null ? o.nodata : -9999, epsg = o.epsg || 3857;
+    const geokeys = [1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, epsg];
+    const nd = String(nodata) + '\0';
+    const ent = [
+      [256, 4, 1, [w]], [257, 4, 1, [h]], [258, 3, 1, [32]], [259, 3, 1, [1]], [262, 3, 1, [1]],
+      [273, 4, 1, null], [277, 3, 1, [1]], [278, 4, 1, [h]], [279, 4, 1, [w * h * 4]], [284, 3, 1, [1]], [339, 3, 1, [3]],
+      [33550, 12, 3, [o.px, o.py, 0]], [33922, 12, 6, [0, 0, 0, o.x0, o.y0, 0]], [34735, 3, geokeys.length, geokeys], [42113, 2, nd.length, nd]
+    ];
+    const size = t => ({ 2: 1, 3: 2, 4: 4, 12: 8 })[t];
+    let extra = 0;
+    for (const e of ent) { const b = size(e[1]) * e[2]; if (b > 4) extra += b + (b & 1); }
+    const ifdOff = 8, ifdLen = 2 + ent.length * 12 + 4, dataOff0 = ifdOff + ifdLen, imgOff = dataOff0 + extra;
+    const buf = new ArrayBuffer(imgOff + w * h * 4), dv = new DataView(buf), u8 = new Uint8Array(buf);
+    dv.setUint16(0, 0x4949); dv.setUint16(2, 42, true); dv.setUint32(4, ifdOff, true);
+    dv.setUint16(ifdOff, ent.length, true);
+    let q = dataOff0;
+    ent.forEach((e, k) => {
+      const [tag, type, count] = e, vals = tag === 273 ? [imgOff] : e[3], p = ifdOff + 2 + k * 12, b = size(type) * count;
+      dv.setUint16(p, tag, true); dv.setUint16(p + 2, type, true); dv.setUint32(p + 4, count, true);
+      let at = p + 8;
+      if (b > 4) { dv.setUint32(p + 8, q, true); at = q; q += b + (b & 1); }
+      for (let i = 0; i < count; i++) {
+        if (type === 2) u8[at + i] = vals.charCodeAt(i);
+        else if (type === 3) dv.setUint16(at + i * 2, vals[i], true);
+        else if (type === 4) dv.setUint32(at + i * 4, vals[i], true);
+        else dv.setFloat64(at + i * 8, vals[i], true);
+      }
+    });
+    dv.setUint32(ifdOff + 2 + ent.length * 12, 0, true);
+    for (let i = 0; i < w * h; i++) { const v = o.data[i]; dv.setFloat32(imgOff + i * 4, Number.isFinite(v) ? v : nodata, true); }
+    return u8;
+  }
+
   const api = {
     s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
     jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
+    S2_BANDS, S2_COMBOS, S2_INDICES, INDEX_GROUPS, RAMPS, compileFormula, s2Reflectance, maskFrom, evalFormula, summarize,
+    layerScalar, layerRGB, changeLayer, kmeans, layerClasses, pointInGeom, boxMercator, writeGeoTIFF,
     utmForward, utmFromEPSG, openTiff, lzwDecode, decodeTile, readWindow, utmGrid, windowFor, sampleNearest,
     s2Indices, layerIndex, NDVI_CLASSES, NDWI_CLASSES, RAMP_NDVI, RAMP_NDWI, SCL_BAD,
     normDigits, parseLatLng, fmtDistance, fmtArea, fmtInt, cardinal, cardinalTo, cardinalShort,

@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '1.3';
+  const VERSION = '1.4';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -148,9 +148,12 @@
   ];
   const GK = Object.fromEntries(GEO_LAYERS.map((m, i) => [m.id, i + 1]));
   const GEO_SIZES = [{ s: 1000, l: '1 كم', d: '100 هكتار' }, { s: 3000, l: '3 كم', d: '9 كم²' }, { s: 5000, l: '5 كم', d: '25 كم²' }];
-  let modeSel = store.get('mode', 'land') === 'geo' ? 'geo' : 'land';
+  const STUDIO_SIZES = [{ s: 1000, l: '1 كم', d: '100 هكتار' }, { s: 3000, l: '3 كم', d: '9 كم²' }, { s: 5000, l: '5 كم', d: '25 كم²' }, { s: 10000, l: '10 كم', d: '100 كم²' }];
+  let modeSel = ['geo', 'studio'].includes(store.get('mode', 'land')) ? store.get('mode') : 'land';
   let geoSizeSel = store.get('geoSize', 3000);
   if (!GEO_SIZES.some(z => z.s === geoSizeSel)) geoSizeSel = 3000;
+  let studioSizeSel = store.get('studioSize', 3000);
+  if (!STUDIO_SIZES.some(z => z.s === studioSizeSel)) studioSizeSel = 3000;
   let sizeSel = store.get('size', 100);
   if (!SIZES.some(z => z.s === sizeSel)) sizeSel = 100;
 
@@ -585,25 +588,28 @@
   }
 
   /* ---------- قائمة الضغط المطول ---------- */
-  const curSize = () => modeSel === 'geo' ? geoSizeSel : sizeSel;
+  const curSize = () => modeSel === 'geo' ? geoSizeSel : modeSel === 'studio' ? studioSizeSel : sizeSel;
   function sizeChips() {
-    const list = modeSel === 'geo' ? GEO_SIZES : SIZES, cur = curSize();
+    const list = modeSel === 'geo' ? GEO_SIZES : modeSel === 'studio' ? STUDIO_SIZES : SIZES, cur = curSize();
     const hint = modeSel === 'geo'
       ? 'للمساحات الكبيرة في الأراضي الجرداء: 11 طبقة للصخور وأكاسيد الحديد والطين وتقنية Crosta والصدوع والمنخفضات. يُنزّل بين 10 و30 ميغابايت.'
-      : 'تباين وخضرة وحواف وانحدار وكنتور وجريان مياه وNDVI ورطوبة.';
-    return '<div id="sizeBox"><div class="seg" role="radiogroup" aria-label="نوع التحليل" style="margin:6px 0">' +
-      '<button data-act="mode" data-m="land" class="' + (modeSel === 'land' ? 'on' : '') + '" role="radio" aria-checked="' + (modeSel === 'land') + '">تحليل الأرض</button>' +
-      '<button data-act="mode" data-m="geo" class="' + (modeSel === 'geo' ? 'on' : '') + '" role="radio" aria-checked="' + (modeSel === 'geo') + '">وضع جيولوجي</button></div>' +
+      : modeSel === 'studio'
+        ? 'أرشيف Sentinel-2 بكل تواريخه: 8 تركيبات ألوان و20 مؤشراً ومعادلتك الخاصة، ومقارنة تاريخين وخريطة التغيّر، وسلسلة زمنية، وتصنيف تلقائي. كل صورة نحو 3 إلى 20 ميغابايت حسب الحجم.'
+        : 'تباين وخضرة وحواف وانحدار وكنتور وجريان مياه وNDVI ورطوبة.';
+    const modeBtn = (m, l) => '<button data-act="mode" data-m="' + m + '" class="' + (modeSel === m ? 'on' : '') + '" role="radio" aria-checked="' + (modeSel === m) + '">' + l + '</button>';
+    return '<div id="sizeBox"><div class="seg tools" role="radiogroup" aria-label="نوع التحليل" style="margin:6px 0">' +
+      modeBtn('land', 'تحليل الأرض') + modeBtn('geo', 'جيولوجي') + modeBtn('studio', 'استوديو الأقمار') + '</div>' +
       '<p class="muted" style="margin:4px 0">' + hint + '</p>' +
       '<div class="chips" role="radiogroup" aria-label="حجم مربع التحليل">' + list.map(z => '<button class="chip' + (z.s === cur ? ' on' : '') + '" data-act="size" data-s="' + z.s + '" role="radio" aria-checked="' + (z.s === cur) + '">' + z.l + '<small>' + z.d + '</small></button>').join('') + '</div></div>';
   }
   function pickSize(b) {
     if (modeSel === 'geo') { geoSizeSel = +b.dataset.s; store.set('geoSize', geoSizeSel); }
+    else if (modeSel === 'studio') { studioSizeSel = +b.dataset.s; store.set('studioSize', studioSizeSel); }
     else { sizeSel = +b.dataset.s; store.set('size', sizeSel); }
     sheet.querySelectorAll('[data-act=size]').forEach(x => { const on = +x.dataset.s === curSize(); x.classList.toggle('on', on); x.setAttribute('aria-checked', on); });
   }
   function pickMode(b) {
-    modeSel = b.dataset.m === 'geo' ? 'geo' : 'land';
+    modeSel = ['geo', 'studio'].includes(b.dataset.m) ? b.dataset.m : 'land';
     store.set('mode', modeSel);
     const box = sheet.querySelector('#sizeBox');
     if (box) box.outerHTML = sizeChips();
@@ -817,6 +823,7 @@
     runId++;
     if (A) {
       if (A.overlay) map.removeLayer(A.overlay);
+      if (A.overlay2) map.removeLayer(A.overlay2);
       if (A.frame) map.removeLayer(A.frame);
       if (A.inner) map.removeLayer(A.inner);
     }
@@ -828,7 +835,7 @@
   const STAC = 'https://earth-search.aws.element84.com/v1/search';
   const S2_COLLS = ['sentinel-2-c1-l2a', 'sentinel-2-l2a'];
   const S2_MIN_SIDE = 600, S2_N = 192, GEO_N = 256;
-  const S2_KEYS = ['blue', 'green', 'red', 'nir', 'nir08', 'swir16', 'swir22', 'scl'];
+  const S2_KEYS = ['coastal', 'blue', 'green', 'red', 'rededge1', 'rededge2', 'rededge3', 'nir', 'nir08', 'nir09', 'swir16', 'swir22', 'scl'];
   const stacCache = new Map(), tiffCache = new Map(), rangeCache = new Map();
   let rangeCacheBytes = 0, fzstdP = null;
   const codecs = {
@@ -1110,6 +1117,512 @@
       .then(() => { if (id === runId) { if (GEO_LAYERS[A.cur - 1].src === 'dem') showLayer(A.cur); else renderAnalysisPanel(); } });
     runGeoS2(id);
   }
+  /* ---------- استوديو الأقمار: أرشيف Sentinel-2 بكل تواريخه (على غرار LandViewer) ---------- */
+  const ST_MONTHS = [[1, 'شهر'], [3, '3 أشهر'], [6, '6 أشهر'], [12, 'سنة'], [24, 'سنتان']];
+  const ST_CLOUDS = [[10, '10%'], [20, '20%'], [40, '40%'], [70, '70%'], [100, 'الكل']];
+  const ST_TOOLS = [['view', 'عرض'], ['cmp', 'مقارنة'], ['ts', 'سلسلة زمنية'], ['cls', 'تصنيف']];
+  const ST_TS_COUNTS = [6, 12, 24];
+  const ST_FX_EXAMPLES = ['(B8-B4)/(B8+B4)', '(B11-B12)/(B11+B12)', 'B4/B2', '(B8A-B11)/(B8A+B11)', 'sqrt(B4*B8)'];
+  const CLASS_HINTS = {
+    water: ['ماء', [40, 110, 200]], dense: ['نبات كثيف', [22, 110, 44]], mid: ['نبات متوسط', [86, 160, 62]], sparse: ['نبات متفرق', [176, 200, 96]],
+    bright: ['سطح فاتح: تربة جافة أو صخر فاتح أو مبانٍ', [226, 206, 150]], dark: ['سطح داكن: صخر داكن أو تربة رطبة أو ظلال', [122, 92, 70]]
+  };
+  const stN = side => Math.min(512, Math.max(100, Math.round(side / 10)));
+  const bandKey = b => NC.S2_BANDS[b].key;
+  const fmtV = x => !Number.isFinite(x) ? '—' : Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2);
+  const stErr = e => /fetch|network|load failed/i.test((e && e.message) || '') ? 'تعذّر الوصول إلى صور Sentinel-2. تحقق من الاتصال.' : (e && e.message) || 'خطأ غير متوقع';
+  const mb = b => (b / 1e6 < 10 ? (b / 1e6).toFixed(1) : Math.round(b / 1e6)) + ' ميغابايت';
+
+  function viewById(id, formula) {
+    const c = NC.S2_COMBOS.find(x => x.id === id);
+    if (c) return { type: 'rgb', id: c.id, name: c.name, abbr: c.bands.join('-'), bands: c.bands, what: c.what };
+    const ix = NC.S2_INDICES.find(x => x.id === id);
+    if (ix) { const F = NC.compileFormula(ix.f); return { type: 'index', id: ix.id, name: ix.name, abbr: ix.abbr, F, bands: F.bands, f: ix.f, lo: ix.lo, hi: ix.hi, ramp: ix.ramp, kind: ix.kind, what: ix.what }; }
+    if (id === 'formula' && formula) { const F = NC.compileFormula(formula); return { type: 'index', id: 'formula', name: 'معادلة خاصة', abbr: F.src, F, bands: F.bands, f: F.src, lo: null, hi: null, ramp: 'rainbow', kind: 'auto', what: 'نتيجة معادلتك محسوبة من الانعكاسية السطحية لكل بكسل.' }; }
+    return null;
+  }
+  function stView(st) {
+    try { const v = viewById(st.view, st.formula); if (v) return v; } catch (e) { /* معادلة محفوظة لم تعد صالحة */ }
+    st.view = 'natural';
+    return viewById('natural');
+  }
+  // المقارنة بالفرق والسلسلة الزمنية تحتاجان قيمة رقمية: تركيب الألوان يُستبدل بـ NDVI
+  const stScalar = st => { const v = stView(st); return v.type === 'rgb' ? viewById('ndvi') : v; };
+
+  function runStudio(center, side) {
+    const id = runId, box = NC.squareBox(center, side, 17), b0 = box.bounds, rb = [[b0.s, b0.w], [b0.n, b0.e]];
+    A = { id, mode: 'studio', center: { lat: center.lat, lng: center.lng }, side, layers: {}, status: { scenes: 'wait' }, err: {}, cur: 0,
+      opacity: store.get('opacity', 0.85), imgBounds: rb, stBox: box, stGrids: new Map(),
+      st: { months: store.get('stMonths', 6), cloud: store.get('stCloud', 40), scenes: [], sel: 0, tool: 'view', view: store.get('stView', 'natural'),
+        formula: store.get('stFormula', ''), auto: !!store.get('stAuto', false), cmp: null, cmpMode: 'swipe', swipe: 50, tsCount: store.get('stTsN', 12), ts: null, k: 5, busy: '', msg: '' } };
+    stView(A.st);
+    A.frame = L.rectangle(rb, { color: '#f2d68e', weight: 2, fill: false, interactive: false }).addTo(map);
+    A.inner = L.rectangle(rb, { color: '#ffffff', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
+    panelMode = 'analysis';
+    renderAnalysisPanel();
+    map.fitBounds(rb, { paddingTopLeft: [16, topH() + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.52) + 16], maxZoom: 18 });
+    stSearch();
+  }
+
+  async function stSearch() {
+    const an = A, st = an && an.st;
+    if (!st) return;
+    const tok = st.stok = (st.stok || 0) + 1, alive = () => A === an && st.stok === tok;
+    an.status.scenes = 'wait'; st.scenes = []; st.layer = st.cmpRes = st.cls = st.ts = null; st.cmp = null; st.busy = st.msg = '';
+    stOverlays(null);
+    renderAnalysisPanel();
+    try {
+      const b = NC.squareBox(an.center, Math.max(an.side, 600), 17).bounds, now = new Date(), from = new Date(now.getTime() - st.months * 30.44 * 864e5);
+      const dt = from.toISOString().slice(0, 10) + 'T00:00:00Z/' + now.toISOString().slice(0, 19) + 'Z', bbox = [b.w, b.s, b.e, b.n].map(v => v.toFixed(6)).join(',');
+      const q = st.cloud < 100 ? '&query=' + encodeURIComponent(JSON.stringify({ 'eo:cloud_cover': { lte: st.cloud } })) : '';
+      let feats = [];
+      outer: for (const coll of S2_COLLS) {
+        const base = STAC + '?collections=' + coll + '&bbox=' + bbox + '&datetime=' + encodeURIComponent(dt);
+        for (const first of [base + '&limit=100&sortby=-properties.datetime' + q, base + '&limit=100', base + '&limit=50']) {
+          let url = first, got = [], answered = false;
+          for (let page = 0; url && page < 6; page++) {
+            let r;
+            try { r = await fetch(url, { credentials: 'omit' }); } catch (e) { throw new Error('تعذّر الاتصال بفهرس الصور (Earth Search)'); }
+            if (!alive()) return;
+            if (!r.ok) break;
+            answered = true;
+            const js = await r.json();
+            got = got.concat(js.features || []);
+            const nx = (js.links || []).find(l => l.rel === 'next');
+            url = nx && nx.href && (!nx.method || nx.method === 'GET') ? nx.href : null;
+          }
+          if (answered) { feats = got; if (feats.length) break outer; break; }
+        }
+      }
+      const byDate = new Map();
+      feats.filter(f => f.assets && f.assets.red && f.assets.scl && f.properties && f.properties.datetime && (f.properties['eo:cloud_cover'] ?? 0) <= st.cloud && Date.parse(f.properties.datetime) >= from.getTime() - 864e5)
+        .forEach(f => { const d = f.properties.datetime.slice(0, 10); if (!byDate.has(d)) byDate.set(d, []); byDate.get(d).push(f); });
+      st.scenes = [...byDate.entries()].sort((x, y) => y[0].localeCompare(x[0])).map(([date, fs]) => {
+        const f = fs.find(g => NC.pointInGeom(g.geometry, an.center.lng, an.center.lat)) || fs[0], th = f.assets.thumbnail && f.assets.thumbnail.href;
+        return { date, dt: f.properties.datetime, cc: f.properties['eo:cloud_cover'], f, info: itemInfo(f), thumb: th ? s3https(th) : '' };
+      }).filter(s => s.info.utm);
+      an.status.scenes = 'ok';
+    } catch (e) {
+      if (!alive()) return;
+      an.status.scenes = 'fail'; an.err.scenes = stErr(e);
+    }
+    if (!alive()) return;
+    st.sel = 0;
+    renderAnalysisPanel();
+    if (st.scenes.length) stRender();
+  }
+
+  /** يقرأ القنوات اللازمة لصورة على شبكة المربع (أو مربع أصغر)، ويحفظها لإعادة الاستخدام */
+  async function stBands(an, sc, bands, box, N, counter, temp) {
+    const gk = sc.info.utm.epsg + '|' + N + '|' + box.x0.toFixed(1) + '|' + box.y0.toFixed(1) + '|' + box.x1.toFixed(1);
+    if (!an.stGrids.has(gk)) an.stGrids.set(gk, NC.utmGrid(box, N, sc.info.utm));
+    const grid = an.stGrids.get(gk), cache = temp ? new Map() : (sc.cache || (sc.cache = new Map()));
+    await Promise.all(['scl', ...bands.map(bandKey)].map(async k => {
+      if (cache.has(gk + k)) return;
+      if (!sc.info.href[k]) throw new Error('القناة ' + (k === 'scl' ? 'SCL' : Object.keys(NC.S2_BANDS).find(b => bandKey(b) === k)) + ' غير متاحة في صورة هذا التاريخ.');
+      cache.set(gk + k, await loadBand(sc.info.href[k], grid, sc.info.utm, counter));
+    }));
+    if (!temp) {
+      an.st.lru = [sc, ...(an.st.lru || []).filter(x => x !== sc)];
+      an.st.lru.slice(4).forEach(x => { x.cache = null; });
+      an.st.lru = an.st.lru.slice(0, 4);
+    }
+    const V = {};
+    for (const b of bands) V[b] = NC.s2Reflectance(cache.get(gk + bandKey(b)), sc.info.cal[bandKey(b)] || { scale: 1e-4, offset: 0 });
+    return Object.assign({ V }, NC.maskFrom(cache.get(gk + 'scl'), Object.values(V)));
+  }
+
+  function stOverlays(c1, c2) {
+    const an = A;
+    if (!an) return;
+    if (an.overlay) { map.removeLayer(an.overlay); an.overlay = null; }
+    if (an.overlay2) { map.removeLayer(an.overlay2); an.overlay2 = null; }
+    if (!c1) return;
+    const b = an.stBox.bounds, bb = [[b.s, b.w], [b.n, b.e]];
+    const add = c => L.imageOverlay(c.toDataURL('image/png'), bb, { opacity: an.opacity, interactive: false, className: 's2px' }).addTo(map);
+    an.overlay = add(c1);
+    if (c2) { an.overlay2 = add(c2); stClip(); }
+  }
+  function stClip() {
+    const el = A && A.overlay2 && A.overlay2.getElement && A.overlay2.getElement();
+    if (!el) return;
+    const v = 'inset(0 0 0 ' + A.st.swipe + '%)';
+    el.style.clipPath = v; el.style.webkitClipPath = v;
+  }
+
+  async function stRender() {
+    const an = A, st = an && an.st, sc = st && st.scenes[st.sel];
+    if (!sc) return;
+    const tok = st.rtok = (st.rtok || 0) + 1, alive = () => A === an && st.rtok === tok;
+    const v = stView(st);
+    st.busy = 'جارٍ قراءة القنوات ' + v.bands.join(' و') + ' من صورة ' + fmtDate(sc.dt) + '…'; st.msg = '';
+    renderAnalysisPanel();
+    try {
+      const N = stN(an.side), counter = { bytes: 0 };
+      const R = await stBands(an, sc, v.bands, an.stBox, N, counter);
+      if (!alive()) return;
+      let ly, values = null;
+      if (v.type === 'rgb') ly = NC.layerRGB(R.V[v.bands[0]], R.V[v.bands[1]], R.V[v.bands[2]], R.mask, N);
+      else { values = NC.evalFormula(v.F, R.V, R.mask); ly = NC.layerScalar(values, R.mask, N, { lo: v.lo, hi: v.hi, ramp: v.ramp, auto: st.auto }); }
+      st.layer = { canvas: rgbaCanvas(ly), values, stats: ly.stats, v, sc, cloud: R.cloudShare, valid: R.validShare, bytes: counter.bytes };
+      st.busy = '';
+      if (st.tool === 'cmp' && st.cmp != null) return stCompare();
+      if (st.tool === 'cls' && st.cls && st.cls.sc === sc) stOverlays(st.cls.canvas);
+      else stOverlays(st.layer.canvas);
+    } catch (e) {
+      if (!alive()) return;
+      st.busy = ''; st.msg = stErr(e);
+    }
+    if (alive()) renderAnalysisPanel();
+  }
+
+  async function stCompare() {
+    const an = A, st = an && an.st, scA = st && st.scenes[st.sel], scB = st && st.scenes[st.cmp];
+    if (!scA || !scB) return;
+    const tok = st.rtok = (st.rtok || 0) + 1, alive = () => A === an && st.rtok === tok;
+    const v = st.cmpMode === 'diff' ? stScalar(st) : stView(st);
+    st.busy = 'جارٍ تجهيز المقارنة بين ' + fmtDate(scA.dt, true) + ' و' + fmtDate(scB.dt, true) + '…'; st.msg = ''; st.cmpRes = null;
+    renderAnalysisPanel();
+    try {
+      const N = stN(an.side), counter = { bytes: 0 };
+      const RA = await stBands(an, scA, v.bands, an.stBox, N, counter), RB = await stBands(an, scB, v.bands, an.stBox, N, counter);
+      if (!alive()) return;
+      if (st.cmpMode === 'swipe') {
+        let la, lb;
+        if (v.type === 'rgb') { const rgb = R => NC.layerRGB(R.V[v.bands[0]], R.V[v.bands[1]], R.V[v.bands[2]], R.mask, N); la = rgb(RA); lb = rgb(RB); }
+        else {
+          la = NC.layerScalar(NC.evalFormula(v.F, RA.V, RA.mask), RA.mask, N, { lo: v.lo, hi: v.hi, ramp: v.ramp, auto: st.auto });
+          lb = NC.layerScalar(NC.evalFormula(v.F, RB.V, RB.mask), RB.mask, N, { lo: la.stats.lo, hi: la.stats.hi, ramp: v.ramp });
+        }
+        st.cmpRes = { mode: 'swipe', v, a: scA, b: scB, ca: rgbaCanvas(la), cb: rgbaCanvas(lb), bytes: counter.bytes };
+        stOverlays(st.cmpRes.ca, st.cmpRes.cb);
+      } else {
+        const [o, n] = scA.dt < scB.dt ? [[scA, RA], [scB, RB]] : [[scB, RB], [scA, RA]];
+        const vo = NC.evalFormula(v.F, o[1].V, o[1].mask), vn = NC.evalFormula(v.F, n[1].V, n[1].mask);
+        let kind = v.kind;
+        if (kind === 'auto') { const s = NC.summarize(vo); kind = s.n && s.p2 >= -1.01 && s.p98 <= 1.01 ? 'nd' : 'ratio'; }
+        const ch = NC.changeLayer(vo, vn, o[1].mask, n[1].mask, N, kind, 0.1);
+        st.cmpRes = { mode: 'diff', v, older: o[0], newer: n[0], kind, stats: ch.stats, values: ch.d, canvas: rgbaCanvas(ch), bytes: counter.bytes };
+        stOverlays(st.cmpRes.canvas);
+      }
+      st.busy = '';
+    } catch (e) {
+      if (!alive()) return;
+      st.busy = ''; st.msg = stErr(e);
+    }
+    if (alive()) renderAnalysisPanel();
+  }
+
+  /** يختار حتى k صورة موزعة بالتساوي على الفترة، وفي كل جزء الأقل غيوماً */
+  function stPickEven(sorted, k) {
+    if (sorted.length <= k) return sorted.slice();
+    const t0 = Date.parse(sorted[0].dt), t1 = Date.parse(sorted[sorted.length - 1].dt), out = [];
+    for (let i = 0; i < k; i++) {
+      const a = t0 + (t1 - t0) * i / k, b = t0 + (t1 - t0) * (i + 1) / k;
+      const bin = sorted.filter(s => { const t = Date.parse(s.dt); return t >= a && (i === k - 1 ? t <= b : t < b); });
+      if (bin.length) out.push(bin.reduce((m, s) => (s.cc ?? 100) < (m.cc ?? 100) ? s : m));
+    }
+    return out;
+  }
+  async function stSeries() {
+    const an = A, st = an && an.st;
+    if (!st || !st.scenes.length) return;
+    if (st.ts && st.ts.running) { st.ttok = (st.ttok || 0) + 1; st.ts.running = false; st.ts.stopped = true; return renderAnalysisPanel(); }
+    const v = stScalar(st), picks = stPickEven([...st.scenes].sort((a, b) => a.dt.localeCompare(b.dt)), st.tsCount);
+    const tok = st.ttok = (st.ttok || 0) + 1, alive = () => A === an && st.ttok === tok;
+    st.ts = { v, pts: [], total: picks.length, running: true, bytes: 0, areaSide: Math.min(an.side, 1000) };
+    renderAnalysisPanel();
+    const boxA = NC.squareBox(an.center, st.ts.areaSide, 17), boxC = NC.squareBox(an.center, 30, 17), counter = { bytes: 0 };
+    for (const sc of picks) {
+      let p;
+      try {
+        const RA = await stBands(an, sc, v.bands, boxA, 64, counter, true);
+        if (!alive()) return;
+        const RC = await stBands(an, sc, v.bands, boxC, 3, counter, true);
+        if (!alive()) return;
+        const sa = NC.summarize(NC.evalFormula(v.F, RA.V, RA.mask)), sc3 = NC.summarize(NC.evalFormula(v.F, RC.V, RC.mask));
+        p = { date: sc.date, dt: sc.dt, mean: sa.n ? sa.mean : NaN, center: sc3.n ? sc3.mean : NaN, clear: RA.validShare * (1 - RA.cloudShare) };
+      } catch (e) {
+        if (!alive()) return;
+        p = { date: sc.date, dt: sc.dt, mean: NaN, center: NaN, clear: 0, err: stErr(e) };
+      }
+      st.ts.pts.push(p); st.ts.bytes = counter.bytes;
+      renderAnalysisPanel();
+    }
+    if (!alive()) return;
+    st.ts.running = false;
+    renderAnalysisPanel();
+  }
+  function stChart(ts) {
+    const pts = ts.pts.filter(p => Number.isFinite(p.mean) || Number.isFinite(p.center));
+    if (!pts.length) return ts.running ? '' : '<p class="note">لم تُستخرج أي قيمة: الصور المختارة غائمة فوق المربع.</p>';
+    const W = 320, H = 160, l = 40, r = 10, t = 10, b = 28;
+    const ta = Date.parse(ts.pts[0].dt), tb = Math.max(Date.parse(ts.pts[ts.pts.length - 1].dt), ta + 864e5);
+    const vals = pts.flatMap(p => [p.mean, p.center]).filter(Number.isFinite);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 0.05) { lo -= 0.025; hi += 0.025; }
+    const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    const X = d => l + (Date.parse(d) - ta) / (tb - ta) * (W - l - r), Y = v => t + (hi - v) / (hi - lo) * (H - t - b);
+    const good = p => p.clear >= 0.5;
+    const line = key => pts.filter(p => good(p) && Number.isFinite(p[key])).map(p => X(p.dt).toFixed(1) + ',' + Y(p[key]).toFixed(1)).join(' ');
+    let s = '<svg class="tschart" viewBox="0 0 ' + W + ' ' + H + '" dir="ltr" role="img" aria-label="رسم السلسلة الزمنية">';
+    for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * i / 3, y = Y(v); s += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + y + '" y2="' + y + '" stroke="rgba(255,255,255,.1)" pointer-events="none"/><text x="' + (l - 4) + '" y="' + (y + 4) + '" text-anchor="end" font-size="10" fill="#9fb0a5" pointer-events="none">' + fmtV(v) + '</text>'; }
+    const d0 = ts.pts[0].dt, d1 = ts.pts[ts.pts.length - 1].dt;
+    s += '<text x="' + l + '" y="' + (H - 8) + '" font-size="10" fill="#9fb0a5" pointer-events="none">' + fmtDate(d0, true) + '</text><text x="' + (W - r) + '" y="' + (H - 8) + '" text-anchor="end" font-size="10" fill="#9fb0a5" pointer-events="none">' + fmtDate(d1, true) + '</text>';
+    s += '<polyline points="' + line('center') + '" fill="none" stroke="#cfe3d6" stroke-width="1.5" stroke-dasharray="4 3" pointer-events="none"/>';
+    s += '<polyline points="' + line('mean') + '" fill="none" stroke="#f2d68e" stroke-width="2.2" pointer-events="none"/>';
+    for (const p of ts.pts) if (!Number.isFinite(p.mean) && !Number.isFinite(p.center))
+      s += '<circle data-act="tsPick" data-d="' + p.date + '" cx="' + X(p.dt).toFixed(1) + '" cy="' + (H - b) + '" r="5" fill="none" stroke="#9fb0a5" stroke-width="1.5" stroke-dasharray="2 2" pointer-events="all" style="cursor:pointer"/>';
+    for (const p of pts) {
+      const v = Number.isFinite(p.mean) ? p.mean : p.center, on = A.st.scenes[A.st.sel] && A.st.scenes[A.st.sel].date === p.date;
+      s += '<circle data-act="tsPick" data-d="' + p.date + '" cx="' + X(p.dt).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="' + (on ? 7 : 5.5) + '" fill="' + (good(p) ? '#f2d68e' : 'none') + '" stroke="' + (good(p) ? '#1d1606' : '#9fb0a5') + '" stroke-width="' + (on ? 2.5 : 1.5) + '" pointer-events="all" style="cursor:pointer"/>';
+    }
+    return s + '</svg>';
+  }
+  function stTsSummary(ts) {
+    const g = ts.pts.filter(p => p.clear >= 0.5 && Number.isFinite(p.mean));
+    if (!g.length) return '';
+    const mx = g.reduce((a, p) => p.mean > a.mean ? p : a), mn = g.reduce((a, p) => p.mean < a.mean ? p : a), last = g[g.length - 1];
+    const cloudy = ts.pts.length - g.length;
+    return '<p>أعلى قيمة <b>' + fmtV(mx.mean) + '</b> في ' + fmtDate(mx.dt, true) + ' · أدنى قيمة <b>' + fmtV(mn.mean) + '</b> في ' + fmtDate(mn.dt, true) + ' · آخر قيمة <b>' + fmtV(last.mean) + '</b></p>' +
+      '<p class="note">الخط الذهبي متوسط ' + (ts.areaSide >= 1000 ? 'مساحة 1 × 1 كم في وسط المربع' : 'المربع') + '، والمتقطع النقطة المركزية (30 م).' + (cloudy ? ' النقاط المجوّفة (' + cloudy + ') صور غطت الغيوم نصف المساحة أو أكثر، فلم تدخل في الخط.' : '') + ' اضغط أي نقطة لعرض صورتها. نُزّل ' + mb(ts.bytes) + '.</p>';
+  }
+
+  async function stClassify() {
+    const an = A, st = an && an.st, sc = st && st.scenes[st.sel];
+    if (!sc) return;
+    const tok = st.rtok = (st.rtok || 0) + 1, alive = () => A === an && st.rtok === tok;
+    st.busy = 'جارٍ قراءة 6 قنوات وتصنيف البكسلات إلى ' + st.k + ' فئات…'; st.msg = ''; st.cls = null;
+    renderAnalysisPanel();
+    try {
+      const N = stN(an.side), counter = { bytes: 0 }, bands = ['B2', 'B3', 'B4', 'B8', 'B11', 'B12'];
+      const R = await stBands(an, sc, bands, an.stBox, N, counter);
+      if (!alive()) return;
+      await tick();
+      const km = NC.kmeans(bands.map(b => R.V[b]), R.mask, st.k, { seed: 7 });
+      if (!alive()) return;
+      if (!km.k) throw new Error('لا توجد بكسلات صافية كافية للتصنيف في هذه الصورة (غيوم كثيرة). اختر تاريخاً آخر.');
+      const cls = km.centers.map((c, i) => {
+        const [b2, b3, b4, b8, b11] = c, ndvi = (b8 - b4) / (b8 + b4), mndwi = (b3 - b11) / (b3 + b11), br = (b2 + b3 + b4) / 3;
+        const hint = mndwi > 0.1 && ndvi < 0.2 ? 'water' : ndvi > 0.5 ? 'dense' : ndvi > 0.3 ? 'mid' : ndvi > 0.15 ? 'sparse' : br > 0.16 ? 'bright' : 'dark';
+        return { i, ndvi, hint, count: km.counts[i] };
+      }).sort((a, b) => b.ndvi - a.ndvi);
+      const seen = {}, shade = [1, 0.72, 1.22, 0.55, 1.4, 0.85, 1.1, 0.65], colors = [], cellHa = Math.pow(an.side / N, 2) / 1e4;
+      cls.forEach(c => {
+        const j = seen[c.hint] = (seen[c.hint] ?? -1) + 1, base = CLASS_HINTS[c.hint][1];
+        c.color = base.map(x => Math.max(0, Math.min(255, Math.round(x * shade[j % shade.length]))));
+        c.share = c.count / km.valid; c.ha = c.count * cellHa;
+        colors[c.i] = c.color;
+      });
+      st.cls = { sc, k: km.k, classes: cls, labels: km.labels, canvas: rgbaCanvas(NC.layerClasses(km.labels, colors, N)), bytes: counter.bytes, cloud: R.cloudShare };
+      st.busy = '';
+      stOverlays(st.cls.canvas);
+    } catch (e) {
+      if (!alive()) return;
+      st.busy = ''; st.msg = stErr(e);
+    }
+    if (alive()) renderAnalysisPanel();
+  }
+
+  function stSelect(i) {
+    const st = A.st;
+    if (!st.scenes[i]) return;
+    st.sel = i; st.cls = null; st.cmpRes = null;
+    if (st.cmp === i) st.cmp = null;
+    stRender();
+  }
+  function stSetTool(t) {
+    const st = A.st;
+    st.tool = t; st.msg = '';
+    if (t === 'cmp' && st.cmp != null) return stCompare();
+    if (t === 'cls' && st.cls && st.cls.sc === st.scenes[st.sel]) stOverlays(st.cls.canvas);
+    else if (st.layer) stOverlays(st.layer.canvas);
+    renderAnalysisPanel();
+  }
+  function stAfterView() {
+    const st = A.st;
+    st.cmpRes = null;
+    if (st.tool === 'cls') st.tool = 'view';
+    if (st.ts && !st.ts.running) st.ts = null;
+    stRender();
+  }
+
+  function stLegend(L) {
+    const v = L.v, s = L.stats, st = A.st;
+    const dl = '<p class="note">نُزّل ' + mb(L.bytes) + (L.bytes < 1e5 ? ' (من الذاكرة)' : '') + '. يحتوي بيانات Copernicus Sentinel معدّلة.</p>';
+    if (v.type === 'rgb') return '<p>' + esc(v.what) + '</p><p class="note">القنوات: أحمر ' + v.bands[0] + ' · أخضر ' + v.bands[1] + ' · أزرق ' + v.bands[2] + '. الألوان ممدودة تلقائياً لهذا المربع، فلا تقارن سطوعها بين تاريخين.</p>' + dl;
+    const rp = NC.RAMPS[v.ramp] || NC.RAMP_RAINBOW;
+    return '<div dir="ltr"><div class="bar" style="background:' + gradientCSS(rp) + '"></div><div class="barl"><span>' + fmtV(s.lo) + '</span><span>' + fmtV(s.hi) + '</span></div></div>' +
+      (s.n ? '<p>المتوسط <b>' + fmtV(s.mean) + '</b> · الوسيط <b>' + fmtV(s.p50) + '</b> · من ' + fmtV(s.min) + ' إلى ' + fmtV(s.max) + '</p>' : '<p>لا توجد بكسلات صافية في هذا المربع.</p>') +
+      '<div class="chips"><button class="chip' + (!st.auto && v.lo != null ? ' on' : '') + '" data-act="stAuto" data-a="0"' + (v.lo == null ? ' disabled' : '') + '>مجال ثابت</button>' +
+      '<button class="chip' + (st.auto || v.lo == null ? ' on' : '') + '" data-act="stAuto" data-a="1">تمديد تلقائي</button></div>' +
+      '<p>' + esc(v.what) + '</p><p class="note">المعادلة: <span class="ltr">' + esc(v.f) + '</span>. الرمادي المخطط غيوم أو ظلال لا تدخل في الحساب.</p>' + dl;
+  }
+  function stToolBody() {
+    const an = A, st = an.st, sc = st.scenes[st.sel], v = stView(st);
+    const lay = st.layer && st.layer.sc === sc ? st.layer : null;
+    const head = '<p class="s2head">صورة <b>' + fmtDate(sc.dt) + '</b> (' + agoText(daysAgo(sc.dt)) + ') من ' + esc(sc.info.platform) +
+      (lay ? ' · غيوم داخل المربع <b>' + pct(lay.cloud) + '</b>' + (lay.valid < 0.98 ? ' · خارج حدود الصورة ' + pct(1 - lay.valid) : '') : '') +
+      (lay && lay.cloud > 0.5 ? '<br><b>الغيوم تغطي معظم المربع في هذا التاريخ، فاختر صورة أخرى.</b>' : '') + '</p>';
+    const busy = st.busy ? '<div class="prog"><div class="spin"></div>' + esc(st.busy) + '</div>' : '';
+    const msg = st.msg ? '<p class="legend note">' + esc(st.msg) + '</p>' : '';
+    const opac = '<div class="opac"><span>الشفافية</span><input type="range" min="0" max="100" value="' + Math.round(an.opacity * 100) + '" data-input="opacity" aria-label="شفافية الطبقة"><span class="ltr">' + Math.round(an.opacity * 100) + '%</span></div>';
+    if (st.tool === 'view') {
+      return head + '<div class="vrow"><div><b>' + esc(v.name) + '</b> <span class="ltr muted">' + esc(v.abbr) + '</span></div><button class="btn sm ghost" data-act="stPick">تغيير العرض</button></div>' +
+        busy + msg + (lay && !st.busy ? opac + '<div class="legend">' + stLegend(lay) + '</div>' : '');
+    }
+    if (st.tool === 'cmp') {
+      const vc = st.cmpMode === 'diff' ? stScalar(st) : v;
+      let h = '<p class="muted">الصورة الأولى: <b>' + fmtDate(sc.dt, true) + '</b> (المختارة أعلاه). اختر تاريخاً للمقارنة:</p><div class="chips dates">' +
+        st.scenes.map((s, i) => i === st.sel ? '' : '<button class="chip' + (i === st.cmp ? ' on' : '') + '" data-act="stCmp" data-i="' + i + '">' + fmtDate(s.dt, true) + '<small>غيوم ' + Math.round(s.cc ?? 0) + '%</small></button>').join('') + '</div>' +
+        '<div class="seg tools"><button data-act="stCmpMode" data-m="swipe" class="' + (st.cmpMode === 'swipe' ? 'on' : '') + '">سحب بين الصورتين</button><button data-act="stCmpMode" data-m="diff" class="' + (st.cmpMode === 'diff' ? 'on' : '') + '">خريطة التغيّر</button></div>' +
+        '<p class="note">العرض المستخدم: ' + esc(vc.name) + (st.cmpMode === 'diff' && v.type === 'rgb' ? ' (خريطة التغيّر تحتاج مؤشراً رقمياً، فاستُخدم NDVI)' : '') + '.</p>' + busy + msg;
+      const R = st.cmpRes;
+      if (R && !st.busy && R.mode === 'swipe') {
+        h += '<div class="opac" dir="ltr"><span>' + fmtDate(R.a.dt, true) + '</span><input type="range" min="0" max="100" value="' + st.swipe + '" data-input="swipe" aria-label="موضع السحب بين الصورتين"><span>' + fmtDate(R.b.dt, true) + '</span></div>' +
+          '<p class="note">حرّك المؤشر: يسار الخط صورة ' + fmtDate(R.a.dt, true) + '، ويمينه صورة ' + fmtDate(R.b.dt, true) + '.' + (R.v.type === 'index' ? ' الصورتان بالمجال اللوني نفسه.' : '') + '</p>' + opac;
+      } else if (R && !st.busy) {
+        const s = R.stats, cellM2 = Math.pow(an.side / stN(an.side), 2);
+        const f = x => R.kind === 'ratio' ? Math.round(x * 100) + '%' : fmtV(x);
+        h += '<div dir="ltr"><div class="bar" style="background:' + gradientCSS(NC.RAMPS.diverge) + '"></div><div class="barl"><span>−' + f(s.span).replace('-', '') + '</span><span>0</span><span>+' + f(s.span) + '</span></div></div>' +
+          '<div class="k"><span><i style="background:rgb(190,25,30)"></i>انخفاض واضح <b>' + pct(s.loss) + '</b> (' + areaText(s.loss * s.n * cellM2) + ')</span>' +
+          '<span><i style="background:rgb(20,120,50)"></i>ارتفاع واضح <b>' + pct(s.gain) + '</b> (' + areaText(s.gain * s.n * cellM2) + ')</span></div>' +
+          '<p>تغيّر <b>' + esc(R.v.abbr) + '</b> من ' + fmtDate(R.older.dt, true) + ' إلى ' + fmtDate(R.newer.dt, true) + '. الأحمر انخفاض، والأخضر ارتفاع، والرمادي الفاتح تغيّر أقل من ' + (R.kind === 'ratio' ? '10%' : '0.1') + '. متوسط التغيّر <b>' + f(s.mean) + '</b>.</p>' +
+          '<p class="note">فرق المؤشر يتأثر أيضاً بالموسم وزاوية الشمس والرطوبة، فقارن صورتين من الموسم نفسه حين تريد رصد تغيّر دائم كالبناء أو الحرائق.</p>' + opac;
+      } else if (st.cmp == null) h += '<p class="note">اختر تاريخاً من القائمة لبدء المقارنة.</p>';
+      return h;
+    }
+    if (st.tool === 'ts') {
+      const vs = stScalar(st), per = vs.bands.length * 1.2 + 0.3;
+      let h = '<p class="muted">يحسب <b>' + esc(vs.abbr) + '</b> (' + esc(vs.name) + ') لكل صورة' + (v.type === 'rgb' ? '، لأن العرض الحالي تركيب ألوان' : '') + ': متوسط ' + (an.side > 1000 ? 'مساحة 1 × 1 كم في وسط المربع' : 'المربع') + '، وقيمة النقطة المركزية.</p>' +
+        '<div class="chips">' + ST_TS_COUNTS.map(c => '<button class="chip' + (st.tsCount === c ? ' on' : '') + '" data-act="stTsN" data-n="' + c + '">' + c + ' صورة</button>').join('') + '</div>' +
+        '<p class="note">التحميل التقريبي نحو ' + Math.round(Math.min(st.tsCount, st.scenes.length) * per) + ' ميغابايت، ويُفضّل استخدام Wi-Fi. الصور تُختار موزعة على الفترة، والأقل غيوماً في كل جزء.</p>' +
+        '<button class="btn sm' + (st.ts && st.ts.running ? ' ghost' : '') + '" data-act="stTs">' + (st.ts && st.ts.running ? 'إيقاف' : 'ابدأ السلسلة الزمنية') + '</button>';
+      if (st.ts) h += (st.ts.running ? '<div class="prog"><div class="spin"></div>الصورة ' + (st.ts.pts.length + 1) + ' من ' + st.ts.total + '…</div>' : st.ts.stopped ? '<p class="note">أُوقفت السلسلة.</p>' : '') + stChart(st.ts) + stTsSummary(st.ts);
+      return h;
+    }
+    let h = head + '<p class="muted">يجمع البكسلات المتشابهة طيفياً في 6 قنوات (B2 وB3 وB4 وB8 وB11 وB12) إلى فئات تلقائياً بطريقة k-means.</p><div class="chips">' +
+      [3, 4, 5, 6, 7, 8].map(k => '<button class="chip' + (st.k === k ? ' on' : '') + '" data-act="stK" data-k="' + k + '">' + k + ' فئات</button>').join('') + '</div>' +
+      '<button class="btn sm" data-act="stCls">صنّف الصورة</button>' + busy + msg;
+    if (st.cls && st.cls.sc === sc && !st.busy) {
+      h += opac + '<div class="legend">' + st.cls.classes.map((c, j) => '<div class="clsrow"><i class="sw" style="background:rgb(' + c.color.join(',') + ')"></i>فئة ' + (j + 1) + ': ' + CLASS_HINTS[c.hint][0] + ' — <b>' + pct(c.share) + '</b> <span class="muted">(' + areaText(c.ha * 1e4) + ')</span></div>').join('') +
+        '<p class="note">الفئات مرتبة من الأكثر خضرة. أسماؤها تقريبية مستنتجة من متوسط ألوانها، فتحقق منها بمقارنتها بالصورة الطبيعية. الغيوم خارج التصنيف.</p></div>';
+    }
+    return h;
+  }
+  function renderStudioPanel() {
+    const an = A, st = an.st, sc = st.scenes[st.sel];
+    const top = panel.scrollTop, strip0 = panel.querySelector('.scenes'), left = strip0 ? strip0.scrollLeft : null;
+    const filt = ST_MONTHS.find(m => m[0] === st.months), cl = ST_CLOUDS.find(c => c[0] === st.cloud);
+    const filtTxt = (filt ? filt[1] : st.months + ' أشهر') + ' · غيوم ' + (st.cloud >= 100 ? 'أي نسبة' : '≤ ' + (cl ? cl[1] : st.cloud + '%'));
+    let h = '<div class="ph"><h2>استوديو الأقمار ' + sideLabel(an.side) + ' <small class="ltr" style="font-weight:400;color:var(--muted)">' + llText(an.center, 5) + '</small></h2><button class="x" data-act="aClose" aria-label="إغلاق الاستوديو">' + I.close + '</button></div>';
+    if (an.status.scenes === 'wait') h += '<div class="prog"><div class="spin"></div>جارٍ البحث في أرشيف Sentinel-2 (' + filtTxt + ')…</div>';
+    else if (an.status.scenes === 'fail') h += '<p class="legend note">' + esc(an.err.scenes) + '</p><div class="chips"><button class="chip" data-act="stFilt">تصفية: ' + filtTxt + '</button><button class="chip" data-act="stRetry">إعادة المحاولة</button></div>';
+    else if (!st.scenes.length) h += '<p class="legend note">لا توجد صور في هذه الفترة بهذه النسبة من الغيوم. وسّع الفترة أو اسمح بغيوم أكثر.</p><div class="chips"><button class="chip" data-act="stFilt">تصفية: ' + filtTxt + '</button></div>';
+    else {
+      h += '<div class="scenes" aria-label="الصور المتاحة">' +
+        '<button class="scene filt" data-act="stFilt"><span class="th">⚙</span><b>تصفية</b><small>' + st.scenes.length + ' صورة</small></button>' +
+        st.scenes.map((s, i) => '<button class="scene' + (i === st.sel ? ' on' : '') + (st.tool === 'cmp' && i === st.cmp ? ' cmp' : '') + '" data-act="stScene" data-i="' + i + '" aria-pressed="' + (i === st.sel) + '">' +
+          '<span class="th">' + (s.thumb ? '<img src="' + esc(s.thumb) + '" loading="lazy" alt="" referrerpolicy="no-referrer">' : '') + '</span><b>' + fmtDate(s.dt, true) + '</b><small>غيوم ' + Math.round(s.cc ?? 0) + '%</small></button>').join('') + '</div>' +
+        '<p class="note" style="margin:0 0 6px">' + filtTxt + ' · نسبة الغيوم للمشهد كله، أما داخل مربعك فتظهر بعد فتح الصورة.</p>' +
+        '<div class="seg tools">' + ST_TOOLS.map(([t, l]) => '<button data-act="stTool" data-t="' + t + '" class="' + (st.tool === t ? 'on' : '') + '" aria-pressed="' + (st.tool === t) + '">' + l + '</button>').join('') + '</div>' + stToolBody();
+    }
+    const hasVals = (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'diff') || (st.tool === 'cls' && st.cls && st.cls.sc === sc) || (st.layer && st.layer.values && st.layer.sc === sc);
+    h += '<div class="acts"><button class="btn sm" data-act="stKmz"' + (an.overlay ? '' : ' disabled') + '>تصدير KMZ</button>' +
+      (hasVals ? '<button class="btn sm ghost" data-act="stTif">GeoTIFF للقيم</button>' : '') +
+      (st.ts && st.ts.pts.length && !st.ts.running ? '<button class="btn sm ghost" data-act="stCsv">CSV للسلسلة</button>' : '') +
+      '<button class="btn sm ghost" data-act="aSave">حفظ كموقع</button><button class="btn sm ghost" data-act="stPick">شرح المؤشرات</button></div>';
+    panel.innerHTML = h;
+    panel.hidden = false;
+    layout();
+    panel.scrollTop = top;
+    const strip = panel.querySelector('.scenes');
+    if (strip) {
+      if (left != null && st.lastSel === st.sel) strip.scrollLeft = left;
+      else { const on = strip.querySelector('.scene.on'); if (on) strip.scrollLeft = on.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2; }
+      st.lastSel = st.sel;
+    }
+  }
+
+  function openViewPicker() {
+    const st = A && A.st;
+    if (!st) return;
+    const item = (id, title, sub, what) => '<button class="vitem' + (st.view === id ? ' on' : '') + '" data-act="v" data-id="' + id + '"><b>' + title + '</b> <span class="ltr muted">' + esc(sub) + '</span><small>' + what + '</small></button>';
+    let h = sheetHead('طرق العرض والمؤشرات') + '<h3 class="sh">تركيبات الألوان</h3><div class="vlist">' + NC.S2_COMBOS.map(c => item(c.id, c.name, c.bands.join('-'), c.what)).join('') + '</div>';
+    for (const [g, gname] of NC.INDEX_GROUPS) h += '<h3 class="sh">' + gname + '</h3><div class="vlist">' + NC.S2_INDICES.filter(x => x.g === g).map(x => item(x.id, x.name, x.abbr, x.what)).join('') + '</div>';
+    h += '<h3 class="sh">معادلة خاصة</h3><p class="muted">استخدم القنوات B1 إلى B12 وB8A، والعمليات + − × ÷ ^ والأقواس، والدوال sqrt وabs وlog وexp وmin وmax. القيم انعكاسية سطحية بين 0 و1 تقريباً.</p>' +
+      '<input id="fx" class="fx" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" value="' + esc(st.formula || '(B8-B4)/(B8+B4)') + '" aria-label="المعادلة">' +
+      '<p id="fxErr" class="note" role="alert"></p><div class="chips">' + ST_FX_EXAMPLES.map(e => '<button class="chip ltr" data-act="fxEx" data-f="' + esc(e) + '">' + esc(e) + '</button>').join('') + '</div>' +
+      '<button class="btn" style="width:100%" data-act="fxGo">طبّق المعادلة</button>' +
+      '<details style="margin-top:12px"><summary class="muted">جدول قنوات Sentinel-2</summary><table class="bt">' +
+      Object.entries(NC.S2_BANDS).map(([id, b]) => '<tr><td class="ltr"><b>' + id + '</b></td><td>' + b.name + '</td><td class="ltr">' + b.nm + ' nm</td><td>' + b.res + ' م</td></tr>').join('') + '</table></details>';
+    openSheet(h, {
+      v: b => { st.view = b.dataset.id; store.set('stView', st.view); closeSheet(); stAfterView(); },
+      fxEx: b => { sheet.querySelector('#fx').value = b.dataset.f; sheet.querySelector('#fxErr').textContent = ''; },
+      fxGo: () => {
+        const src = sheet.querySelector('#fx').value;
+        try { NC.compileFormula(src); } catch (e) { sheet.querySelector('#fxErr').textContent = e.message; return; }
+        st.formula = src; st.view = 'formula'; store.set('stFormula', src); store.set('stView', 'formula');
+        closeSheet(); stAfterView();
+      }
+    });
+  }
+  function openStudioFilters() {
+    const st = A && A.st;
+    if (!st) return;
+    let m = st.months, c = st.cloud;
+    const chips = (list, cur, act) => list.map(([v, l]) => '<button class="chip' + (v === cur ? ' on' : '') + '" data-act="' + act + '" data-v="' + v + '">' + l + '</button>').join('');
+    const mark = (act, cur) => sheet.querySelectorAll('[data-act=' + act + ']').forEach(x => x.classList.toggle('on', +x.dataset.v === cur));
+    openSheet(sheetHead('تصفية الصور') + '<h3 class="sh">الفترة</h3><div class="chips">' + chips(ST_MONTHS, m, 'fm') + '</div>' +
+      '<h3 class="sh">أقصى نسبة غيوم في المشهد</h3><div class="chips">' + chips(ST_CLOUDS, c, 'fc') + '</div>' +
+      '<p class="note">يمر القمر فوق المنطقة كل 5 أيام تقريباً. الفترات الطويلة تعطي صوراً أكثر للمقارنة والسلسلة الزمنية.</p>' +
+      '<button class="btn" style="width:100%" data-act="fGo">ابحث</button>', {
+      fm: b => { m = +b.dataset.v; mark('fm', m); },
+      fc: b => { c = +b.dataset.v; mark('fc', c); },
+      fGo: () => { st.months = m; st.cloud = c; store.set('stMonths', m); store.set('stCloud', c); closeSheet(); stSearch(); }
+    });
+  }
+
+  async function stExportKMZ() {
+    const an = A, st = an && an.st;
+    if (!an || !an.overlay) return;
+    const sc = st.scenes[st.sel], b = an.stBox.bounds, files = [], overlays = [];
+    const add = async (c, name, title, desc, visible) => {
+      const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+      files.push({ name, data: new Uint8Array(await blob.arrayBuffer()) });
+      overlays.push({ name: title, href: name, bounds: b, visible, description: desc });
+    };
+    if (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'swipe') {
+      await add(st.cmpRes.ca, 'layers/a.png', st.cmpRes.v.name + ' ' + st.cmpRes.a.date, st.cmpRes.v.what, true);
+      await add(st.cmpRes.cb, 'layers/b.png', st.cmpRes.v.name + ' ' + st.cmpRes.b.date, st.cmpRes.v.what, false);
+    } else if (st.tool === 'cmp' && st.cmpRes) await add(st.cmpRes.canvas, 'layers/change.png', 'تغيّر ' + st.cmpRes.v.abbr + ' من ' + st.cmpRes.older.date + ' إلى ' + st.cmpRes.newer.date, 'الأحمر انخفاض والأخضر ارتفاع', true);
+    else if (st.tool === 'cls' && st.cls && st.cls.sc === sc) await add(st.cls.canvas, 'layers/classes.png', 'تصنيف تلقائي ' + st.cls.k + ' فئات · ' + sc.date, st.cls.classes.map((c, j) => 'فئة ' + (j + 1) + ': ' + CLASS_HINTS[c.hint][0]).join(' · '), true);
+    else if (st.layer) await add(st.layer.canvas, 'layers/view.png', st.layer.v.name + ' (' + st.layer.v.abbr + ') · ' + sc.date, st.layer.v.what, true);
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — استوديو الأقمار ' + sideLabel(an.side), description: llText(an.center) + ' · صورة Sentinel-2 بتاريخ ' + sc.date + ' · يحتوي بيانات Copernicus Sentinel معدّلة', overlays, placemarks: [{ name: 'مركز المربع', lat: an.center.lat, lng: an.center.lng, color: 'yellow' }] });
+    files.unshift({ name: 'doc.kml', data: enc(kml) });
+    saveFile(kmzBlob(files), 'narsis-studio-' + stamp() + '.kmz');
+  }
+  function stExportTIF() {
+    const an = A, st = an && an.st;
+    if (!st) return;
+    const sc = st.scenes[st.sel], N = stN(an.side), m = NC.boxMercator(an.stBox);
+    let data, name;
+    if (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'diff') { data = st.cmpRes.values; name = 'change-' + st.cmpRes.v.id + '-' + st.cmpRes.older.date + '-' + st.cmpRes.newer.date; }
+    else if (st.tool === 'cls' && st.cls && st.cls.sc === sc) { data = Float32Array.from(st.cls.labels, (l, i) => l === 255 ? NaN : st.cls.classes.findIndex(c => c.i === l) + 1); name = 'classes-' + sc.date; }
+    else if (st.layer && st.layer.values) { data = st.layer.values; name = st.layer.v.id + '-' + sc.date; }
+    if (!data) return;
+    const tif = NC.writeGeoTIFF({ w: N, h: N, data, x0: m.x0, y0: m.y0, px: (m.x1 - m.x0) / N, py: (m.y0 - m.y1) / N, epsg: 3857 });
+    saveFile(new Blob([tif], { type: 'image/tiff' }), 'narsis-' + name + '.tif');
+    toast('ملف GeoTIFF بنظام EPSG:3857، والقيم المفقودة −9999');
+  }
+  function stExportCSV() {
+    const st = A && A.st;
+    if (!st || !st.ts) return;
+    const f = v => Number.isFinite(v) ? v.toFixed(4) : '';
+    const rows = ['date,' + st.ts.v.id + '_area_mean,' + st.ts.v.id + '_center,clear_share'].concat(st.ts.pts.map(p => [p.date, f(p.mean), f(p.center), p.clear.toFixed(2)].join(',')));
+    saveFile(new Blob(['﻿' + rows.join('\n')], { type: 'text/csv' }), 'narsis-timeseries-' + st.ts.v.id + '-' + stamp() + '.csv');
+  }
+
   function s2DateChips() {
     if (!A || !A.s2c || !A.s2c.length) return '';
     const sel = A.s2 ? A.s2.ci : -1;
@@ -1123,6 +1636,7 @@
     pick = null;
     clearAnalysis();
     if (mode === 'geo') return runGeo(center, side);
+    if (mode === 'studio') return runStudio(center, side);
     const id = runId;
     const b0 = NC.squareBox(center, side, 19).bounds, rb = [[b0.s, b0.w], [b0.n, b0.e]];
     A = { id, center: { lat: center.lat, lng: center.lng }, side, layers: {}, status: { img: 'wait', dem: 'wait', s2: 'wait' }, err: {}, cur: 1, opacity: store.get('opacity', 0.85), imgBounds: rb, dem: null, s2: null };
@@ -1185,6 +1699,7 @@
   const isS2 = src => src === 's2' || src === 'gs2';
   function renderAnalysisPanel() {
     if (!A || panelMode !== 'analysis') return;
+    if (A.mode === 'studio') return renderStudioPanel();
     const defs = defsOf(A), meta = defs[A.cur - 1], ly = A.layers[A.cur];
     const strip = defs.map((m, i) => {
       const k = i + 1, st = A.status[m.src], ready = !!A.layers[k];
@@ -1217,9 +1732,12 @@
 
   /* ---------- أحداث اللوحة السفلية الثابتة ---------- */
   panel.addEventListener('input', e => {
-    if (e.target.dataset.input !== 'opacity' || !A) return;
+    if (!A) return;
+    if (e.target.dataset.input === 'swipe' && A.st) { A.st.swipe = +e.target.value; stClip(); return; }
+    if (e.target.dataset.input !== 'opacity') return;
     A.opacity = e.target.value / 100;
     if (A.overlay) A.overlay.setOpacity(A.opacity);
+    if (A.overlay2) A.overlay2.setOpacity(A.opacity);
     e.target.nextElementSibling.textContent = e.target.value + '%';
     store.set('opacity', A.opacity);
   });
@@ -1247,7 +1765,23 @@
       mUndo: () => { M.pts.pop(); drawMeasure(); renderMeasurePanel(); },
       mClear: () => { M.pts = []; drawMeasure(); renderMeasurePanel(); },
       mMe: () => { if (S.me) { M.pts.push({ lat: S.me.lat, lng: S.me.lng }); drawMeasure(); renderMeasurePanel(); } },
-      mKmz: exportMeasureKMZ
+      mKmz: exportMeasureKMZ,
+      stScene: () => stSelect(+b.dataset.i),
+      stTool: () => stSetTool(b.dataset.t),
+      stPick: openViewPicker,
+      stFilt: openStudioFilters,
+      stRetry: stSearch,
+      stAuto: () => { A.st.auto = b.dataset.a === '1'; store.set('stAuto', A.st.auto); A.st.cmpRes = null; stRender(); },
+      stCmp: () => { A.st.cmp = +b.dataset.i; stCompare(); },
+      stCmpMode: () => { A.st.cmpMode = b.dataset.m === 'diff' ? 'diff' : 'swipe'; if (A.st.cmp != null) stCompare(); else renderAnalysisPanel(); },
+      stTs: stSeries,
+      stTsN: () => { A.st.tsCount = +b.dataset.n; store.set('stTsN', A.st.tsCount); renderAnalysisPanel(); },
+      tsPick: () => { const i = A.st.scenes.findIndex(s => s.date === b.dataset.d); if (i >= 0) stSelect(i); },
+      stK: () => { A.st.k = +b.dataset.k; renderAnalysisPanel(); },
+      stCls: stClassify,
+      stKmz: stExportKMZ,
+      stTif: stExportTIF,
+      stCsv: stExportCSV
     };
     if (acts[act]) acts[act]();
   });
@@ -1469,6 +2003,7 @@
       '<li><b>اضغط مطولاً</b> على أي نقطة في الخريطة: حلّلها، أو ضع دبوساً، أو اجعلها هدفاً تمشي إليه بالبوصلة.</li>' +
       '<li>في التحليل اختر حجم المربع، ثم تنقّل بين الطبقات الثماني (ومنها NDVI والرطوبة من Sentinel-2) وحرّك الشفافية لتقارنها بالصورة.</li>' +
       '<li>«الوضع الجيولوجي» يحلل مساحات من 1 إلى 5 كم في 11 طبقة: أنواع الصخور، أكاسيد الحديد والقبعة الحديدية، معادن الطين، تقنية Crosta، تقاطع المؤشرات، الصدوع، والمنخفضات المغلقة. كلها لسطح الأرض فقط.</li>' +
+      '<li>«استوديو الأقمار» يفتح أرشيف Sentinel-2 لمربعك بكل تواريخه: اختر الصورة من الشريط، ثم اعرضها بـ8 تركيبات ألوان أو 20 مؤشراً أو معادلتك الخاصة، وقارن تاريخين بالسحب أو بخريطة التغيّر، وارسم سلسلة زمنية، وصنّف الأرض تلقائياً. التصدير: KMZ وGeoTIFF وCSV.</li>' +
       '<li>أداة <b>القياس</b> تحسب المسافة والمساحة بالمتر المربع والدونم والهكتار.</li>' +
       '<li>صدّر النتائج بصيغة KMZ لـ Google Earth، أو XYZ لـ Surfer وGlobal Mapper.</li></ol>' +
       '<div class="honest"><b>بصراحة:</b> صور الأقمار الصناعية ترى سطح الأرض فقط: النبات والتربة والخطوط والتضاريس. لا ترى ما تحت التراب، ولا يوجد تطبيق هاتف يكشف الذهب أو الآثار المدفونة. والتنقيب عن الآثار دون ترخيص مخالف للقانون في سوريا ومعظم الدول.</div>' +
@@ -1490,7 +2025,7 @@
       '<li>صور الأقمار الصناعية: Esri World Imagery (Esri، Maxar، Earthstar Geographics).</li>' +
       '<li>الخرائط: OpenStreetMap وOpenTopoMap.</li>' +
       '<li>الارتفاعات: Terrain Tiles على AWS Open Data (من Mapzen، تجمع SRTM وغيرها)، بدقة نحو 30 م في معظم المناطق.</li>' +
-      '<li>مؤشرا NDVI والرطوبة والطبقات الجيولوجية: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
+      '<li>مؤشرا NDVI والرطوبة والطبقات الجيولوجية واستوديو الأقمار: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
       '<li>طرق الحساب الجيولوجي: نسب Sentinel-2 التي اقترحها van der Meer وزملاؤه (2014)، وتقنية Crosta لاختيار المكونات الرئيسية (Crósta وMoore 1989، Loughlin 1991)، وطريقة «الملء والطرح» لكشف المنخفضات المغلقة من نموذج الارتفاع.</li>' +
       '<li>البحث بالأسماء: Nominatim من OpenStreetMap.</li>' +
       '<li>مكتبة الخرائط: Leaflet.</li></ul>' +
