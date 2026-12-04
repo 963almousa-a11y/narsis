@@ -1,0 +1,1301 @@
+/* المهندس نرسيس — الواجهة والتفاعل */
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const NC = window.NC;
+
+  if (!window.L) {
+    const f = $('#fatal');
+    f.hidden = false;
+    f.innerHTML = '<div><h2>تعذّر تحميل مكتبة الخرائط</h2><p>تحقق من الاتصال بالإنترنت ثم أعد فتح التطبيق.</p><button class="btn" id="reload">إعادة المحاولة</button></div>';
+    $('#reload').onclick = () => location.reload();
+    return;
+  }
+
+  /* ---------- أدوات صغيرة ---------- */
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('narsis.' + k, JSON.stringify(v)); } catch (e) { /* التخزين غير متاح */ } }
+  };
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  const pct = v => Math.round(v * 100) + '%';
+  const llText = (p, d = 6) => p.lat.toFixed(d) + ', ' + p.lng.toFixed(d);
+  const sideLabel = s => s >= 1000 ? (s / 1000) + ' × ' + (s / 1000) + ' كم' : s + ' × ' + s + ' م';
+  const gmaps = p => 'https://www.google.com/maps?q=' + p.lat.toFixed(6) + ',' + p.lng.toFixed(6);
+  const stamp = () => {
+    const d = new Date(), z = n => String(n).padStart(2, '0');
+    return d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + '-' + z(d.getHours()) + z(d.getMinutes());
+  };
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const topH = () => $('#top').offsetHeight;
+
+  const ico = p => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
+  const I = {
+    locate: ico('<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
+    layers: ico('<path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="m2 13 10 5 10-5"/>'),
+    compass: ico('<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/>'),
+    file: ico('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 14l2 2 4-4"/>'),
+    ruler: ico('<path d="M3 17 17 3l4 4L7 21Z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/>'),
+    scan: ico('<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><rect x="8" y="8" width="8" height="8" rx="1"/>'),
+    pin: ico('<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>'),
+    list: ico('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
+    more: ico('<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>'),
+    close: ico('<path d="M6 6l12 12M18 6 6 18"/>')
+  };
+
+  let toastT;
+  function toast(msg, ms) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastT);
+    toastT = setTimeout(() => { t.hidden = true; }, ms || 2800);
+  }
+  function copyText(s) {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s).then(() => toast('نُسخت: ' + s), () => toast(s, 5000));
+    else toast(s, 5000);
+  }
+
+  /* ---------- طبقات التحليل: النصوص ---------- */
+  const LAYERS = [
+    { short: 'تباين', name: 'تباين محسّن', src: 'img',
+      what: 'الصورة نفسها بعد تمديد ألوانها لإظهار الفروق الخفيفة في لون التربة ورطوبتها.',
+      read: 'البقع الأغمق غالباً أرطب أو أغنى بالمادة العضوية، والأفتح أجف أو أكثر حجارة. حرّك الشفافية لتقارنها بالصورة الأصلية.',
+      limit: 'تعرض السطح فقط، وتتأثر بالظلال والغيوم وتاريخ التقاط الصورة.' },
+    { short: 'خضرة', name: 'مؤشر الخضرة (VARI)', src: 'img',
+      what: 'يقيس اخضرار كل نقطة من ألوان الصورة المرئية، وهو بديل تقريبي لمؤشر NDVI.',
+      read: 'الأخضر الداكن نبات كثيف، والأصفر نبات ضعيف، والبني تربة أو صخر مكشوف. يفيد في متابعة المحاصيل والمراعي ومقارنة أجزاء الأرض.',
+      limit: 'الألوان نسبية داخل المربع، ولا يعادل NDVI الحقيقي الذي يحتاج الأشعة تحت الحمراء.' },
+    { short: 'حواف', name: 'الحواف والخطوط', src: 'img',
+      what: 'يبرز كل تغيّر حاد في السطوع: حدود الحقول والطرق والجدران والمصاطب ومجاري المياه.',
+      read: 'الخطوط المستقيمة والزوايا القائمة غالباً من صنع الإنسان، والمتعرجة غالباً طبيعية، والنقاط المتفرقة غالباً شجيرات أو حجارة.',
+      limit: 'لا يميز القديم من الحديث، ولا يرى ما تحت السطح.' },
+    { short: 'انحدار', name: 'الانحدار', src: 'dem',
+      what: 'درجة ميل الأرض محسوبة من نموذج الارتفاع الرقمي.',
+      read: 'يفيد في تخطيط الطرق والبناء والمصاطب الزراعية والري.',
+      limit: 'دقة بيانات الارتفاع نحو 30 م، فلا تظهر التفاصيل الأصغر من ذلك.' },
+    { short: 'كنتور', name: 'خطوط الكنتور', src: 'dem',
+      what: 'خطوط تصل النقاط المتساوية الارتفاع، مع تلوين من الأخفض (أخضر) إلى الأعلى (بني ثم أبيض).',
+      read: 'تقارب الخطوط يعني انحداراً شديداً وتباعدها يعني أرضاً مستوية. الخط العريض كل خمسة خطوط. المثلث الأبيض أعلى نقطة والأزرق أخفضها.',
+      limit: 'دقة بيانات الارتفاع نحو 30 م، فهي للتضاريس العامة وليست بديلاً عن رفع مساحي.' },
+    { short: 'مياه', name: 'جريان مياه الأمطار', src: 'dem',
+      what: 'المسارات التي تسلكها مياه الأمطار على سطح الأرض، محسوبة من التضاريس.',
+      read: 'الخطوط الزرقاء الأعرض تجمع الماء من مساحة أكبر، والأسهم البيضاء اتجاه الجريان، والدائرة أكبر نقطة تجمع داخل المربع. يفيد في اختيار مكان حفرة أو سد لحصاد مياه الأمطار، وفي تجنب البناء في مجرى السيل.',
+      limit: 'يحسب الجريان السطحي فقط، ولا يكشف المياه الجوفية أو أماكن الآبار.' },
+    { short: 'NDVI', name: 'مؤشر الغطاء النباتي NDVI', src: 's2',
+      what: 'قياس حقيقي لصحة النبات من القمر الأوروبي Sentinel-2، يقارن الأشعة تحت الحمراء القريبة بالضوء الأحمر.',
+      read: 'النبات السليم يعكس الأشعة تحت الحمراء بقوة، فترتفع قيمته. يفيد في متابعة المحاصيل والمراعي، ومقارنة الحقول، وملاحظة أثر الجفاف أو الري بين تاريخ وآخر.',
+      limit: 'دقة 10 م لكل بكسل (المربعات الظاهرة حقيقية وليست تشويشاً). الغيوم وظلالها مظللة بالرمادي ولا تُحسب.' },
+    { short: 'رطوبة', name: 'مؤشر الرطوبة NDWI', src: 's2',
+      what: 'يقيس محتوى الماء في النبات وسطح التربة بمقارنة الأشعة تحت الحمراء القريبة بالقصيرة (صيغة Gao، وتُسمى أيضاً NDMI).',
+      read: 'الأزرق رطب والبني جاف. يفيد في متابعة الري ومعرفة الأجزاء الأكثر عطشاً في الحقل، ومقارنة الرطوبة بين تاريخ وآخر.',
+      limit: 'يقيس الرطوبة في السطح والنبات فقط، ولا يكشف المياه الجوفية. دقته 20 م لأن قناة الأشعة القصيرة أخشن.' }
+  ];
+  const SRC_NAME = { img: 'من صورة القمر الصناعي', dem: 'من نموذج الارتفاع الرقمي', s2: 'من القمر الأوروبي Sentinel-2' };
+  const SIZES = [
+    { s: 25, l: '25 م', d: '≈ 625 م²' },
+    { s: 100, l: '100 م', d: '1 هكتار' },
+    { s: 300, l: '300 م', d: '9 هكتار' },
+    { s: 1000, l: '1 كم', d: '100 هكتار' }
+  ];
+  let sizeSel = store.get('size', 100);
+  if (!SIZES.some(z => z.s === sizeSel)) sizeSel = 100;
+
+  /* ---------- الخريطة ---------- */
+  const view = store.get('view', null);
+  const map = L.map('map', { zoomControl: false, attributionControl: false, maxZoom: 21, minZoom: 2, worldCopyJump: true })
+    .setView(view ? [view.lat, view.lng] : [34.8, 38.5], view ? view.z : 6);
+  L.control.attribution({ position: 'bottomright', prefix: '<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>' }).addTo(map);
+
+  const ESRI = (z, x, y) => 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/' + z + '/' + y + '/' + x;
+  const DEM = (z, x, y) => 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + z + '/' + x + '/' + y + '.png';
+  const BASES = {
+    sat: { name: 'قمر صناعي', layer: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 21, attribution: 'صور: Esri، Maxar، Earthstar Geographics' }) },
+    map: { name: 'خريطة الشوارع', layer: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19, maxZoom: 21, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }) },
+    topo: { name: 'طبوغرافية', layer: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { subdomains: 'abc', maxNativeZoom: 17, maxZoom: 21, attribution: '© OpenTopoMap (CC-BY-SA)، © OpenStreetMap' }) },
+    grid: { name: 'شبكة فارغة', layer: null }
+  };
+  let base = store.get('base', 'sat');
+  if (!BASES[base]) base = 'sat';
+  function setBase(k) {
+    for (const b of Object.values(BASES)) if (b.layer && map.hasLayer(b.layer)) map.removeLayer(b.layer);
+    if (BASES[k].layer) BASES[k].layer.addTo(map);
+    $('#map').classList.toggle('grid-bg', k === 'grid');
+    base = k;
+    store.set('base', k);
+  }
+  setBase(base);
+
+  const placesLayer = L.layerGroup().addTo(map);
+  const importLayer = L.featureGroup().addTo(map);
+  const measureLayer = L.layerGroup().addTo(map);
+  const tempLayer = L.layerGroup().addTo(map);
+
+  let saveViewT;
+  map.on('moveend', () => {
+    clearTimeout(saveViewT);
+    saveViewT = setTimeout(() => { const c = map.getCenter(); store.set('view', { lat: c.lat, lng: c.lng, z: map.getZoom() }); }, 600);
+  });
+  map.on('movestart', () => { $('#results').hidden = true; $('#baseMenu').hidden = true; });
+
+  /* ---------- تخطيط الشاشة ---------- */
+  const panel = $('#panel');
+  let panelMode = null;
+  function layout() {
+    const root = document.documentElement.style;
+    root.setProperty('--top', topH() + 'px');
+    root.setProperty('--bottom', ($('#tools').offsetHeight + (panel.hidden ? 0 : panel.offsetHeight)) + 'px');
+  }
+  const ro = new ResizeObserver(layout);
+  ro.observe($('#top')); ro.observe(panel); ro.observe($('#tools'));
+  addEventListener('resize', layout);
+  function hidePanel() { panel.hidden = true; panel.innerHTML = ''; panelMode = null; layout(); }
+
+  /* ---------- اللوحة السفلية المنبثقة ---------- */
+  const sheet = $('#sheet'), back = $('#back');
+  let sheetActs = {}, sheetClose = null;
+  function openSheet(html, acts, onClose) {
+    closeSheet();
+    sheet.innerHTML = html;
+    sheetActs = acts || {};
+    sheetClose = onClose || null;
+    sheet.hidden = false; back.hidden = false;
+    sheet.scrollTop = 0;
+  }
+  function closeSheet() {
+    if (sheet.hidden) return;
+    sheet.hidden = true; back.hidden = true;
+    sheet.innerHTML = '';
+    sheetActs = {};
+    const c = sheetClose;
+    sheetClose = null;
+    $('#crosshair').hidden = true;
+    if (c) c();
+  }
+  back.addEventListener('click', closeSheet);
+  sheet.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b || !sheet.contains(b)) return;
+    const fn = b.dataset.act === 'close' ? closeSheet : sheetActs[b.dataset.act];
+    if (fn) { e.preventDefault(); fn(b, e); }
+  });
+  addEventListener('keydown', e => { if (e.key === 'Escape') { closeSheet(); $('#results').hidden = true; $('#baseMenu').hidden = true; } });
+  const sheetHead = (title, extra) => '<div class="ph"><h3 style="flex:1">' + title + '</h3>' + (extra || '') + '<button class="x" data-act="close" aria-label="إغلاق">' + I.close + '</button></div>';
+
+  /* ---------- البلاطات والارتفاع ---------- */
+  const imgCache = new Map();
+  function loadImg(url) {
+    if (imgCache.has(url)) return imgCache.get(url);
+    const p = fetch(url, { mode: 'cors', credentials: 'omit' })
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+      .then(b => createImageBitmap(b));
+    p.catch(() => imgCache.delete(url));
+    if (imgCache.size > 120) imgCache.delete(imgCache.keys().next().value);
+    imgCache.set(url, p);
+    return p;
+  }
+  async function mosaic(box, urlFn, strict) {
+    const tiles = NC.tilesForBox(box);
+    const ox = Math.min(...tiles.map(t => t.ox)), oy = Math.min(...tiles.map(t => t.oy));
+    const w = Math.max(...tiles.map(t => t.ox)) + 256 - ox, h = Math.max(...tiles.map(t => t.oy)) + 256 - oy;
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    const res = await Promise.allSettled(tiles.map(t => loadImg(urlFn(box.z, t.x, t.y)).then(img => ctx.drawImage(img, t.ox - ox, t.oy - oy))));
+    const failed = res.filter(r => r.status === 'rejected').length;
+    if (failed === tiles.length || (strict && failed)) throw new Error('تعذّر تحميل البيانات من الخادم');
+    return { cv, ctx, ox, oy, w, h };
+  }
+  async function elevationAt(lat, lng) {
+    const z = 15, p = NC.project(lat, lng, z), tx = Math.floor(p.x / 256), ty = Math.floor(p.y / 256);
+    const bmp = await loadImg(DEM(z, ((tx % 32768) + 32768) % 32768, ty));
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 256;
+    const c = cv.getContext('2d', { willReadFrequently: true });
+    c.drawImage(bmp, 0, 0);
+    const d = c.getImageData(Math.min(255, Math.floor(p.x - tx * 256)), Math.min(255, Math.floor(p.y - ty * 256)), 1, 1).data;
+    return NC.terrarium(d[0], d[1], d[2]);
+  }
+  function fillElev(p) {
+    elevationAt(p.lat, p.lng).then(v => {
+      const el = $('#ctxElev');
+      if (el) el.innerHTML = 'الارتفاع التقريبي: <b>' + Math.round(v) + ' م</b> <small>(نموذج ارتفاع رقمي، دقة نحو 30 م)</small>';
+    }).catch(() => { const el = $('#ctxElev'); if (el) el.textContent = 'تعذّر جلب الارتفاع الآن.'; });
+  }
+
+  /* ---------- GPS ---------- */
+  const S = { me: null, acc: null, alt: null, altEst: null, heading: null, target: null, watch: null, wantLocate: false };
+  let meMarker = null, accCircle = null, altFor = null;
+  function gpsText(t) { $('#gps').innerHTML = '<span>' + esc(t) + '</span>'; }
+  function startGPS() {
+    if (!('geolocation' in navigator)) { gpsText('الجهاز لا يدعم تحديد الموقع'); return; }
+    if (S.watch != null) return;
+    gpsText('جارٍ تحديد موقعك…');
+    S.watch = navigator.geolocation.watchPosition(onPos, onPosErr, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
+  }
+  function onPos(pos) {
+    const c = pos.coords;
+    S.me = { lat: c.latitude, lng: c.longitude };
+    S.acc = c.accuracy;
+    S.alt = c.altitude != null && isFinite(c.altitude) ? c.altitude : null;
+    const ll = [S.me.lat, S.me.lng];
+    if (!meMarker) {
+      meMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), interactive: false, keyboard: false, zIndexOffset: 1000 }).addTo(map);
+      accCircle = L.circle(ll, { radius: S.acc, color: '#3d8bff', weight: 1, fillOpacity: 0.08, interactive: false }).addTo(map);
+    } else {
+      meMarker.setLatLng(ll);
+      accCircle.setLatLng(ll).setRadius(S.acc);
+    }
+    if (S.wantLocate) { S.wantLocate = false; map.setView(ll, Math.max(map.getZoom(), 17)); }
+    if (S.alt == null && (!altFor || NC.distance(altFor, S.me) > 25)) {
+      altFor = { lat: S.me.lat, lng: S.me.lng };
+      elevationAt(S.me.lat, S.me.lng).then(v => { S.altEst = v; renderGPS(); }).catch(() => {});
+    }
+    renderGPS();
+    updateTarget();
+  }
+  function onPosErr(e) {
+    if (e.code === 1) {
+      navigator.geolocation.clearWatch(S.watch);
+      S.watch = null;
+      gpsText('اسمح للتطبيق بالوصول إلى الموقع من إعدادات المتصفح');
+    } else if (!S.me) gpsText('جارٍ البحث عن إشارة GPS…');
+  }
+  function renderGPS() {
+    if (!S.me) return;
+    const alt = S.alt != null ? Math.round(S.alt) + ' م' : S.altEst != null ? 'نحو ' + Math.round(S.altEst) + ' م' : '—';
+    $('#gps').innerHTML = '<strong class="ltr">' + llText(S.me) + '</strong><br><span class="ok">±' + Math.round(S.acc) + ' م</span> · الارتفاع ' + alt;
+  }
+  $('#gps').addEventListener('click', () => { if (S.me) copyText(llText(S.me)); else { S.wantLocate = true; startGPS(); } });
+
+  /* ---------- البوصلة والهدف ---------- */
+  let compassOn = false, lastHdg = 0, targetLine = null;
+  function onOri(e) {
+    let h = null;
+    if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading;
+    else if ((e.absolute === true || e.type === 'deviceorientationabsolute') && e.alpha != null) h = (360 - e.alpha) % 360;
+    if (h == null) return;
+    const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+    h = (h + so + 360) % 360;
+    if (S.heading == null) S.heading = h;
+    else { const d = ((h - S.heading + 540) % 360) - 180; S.heading = (S.heading + d * 0.3 + 360) % 360; }
+    const now = performance.now();
+    if (now - lastHdg > 120) { lastHdg = now; renderCompass(); if (S.target) updateTarget(); }
+  }
+  async function toggleCompass() {
+    if (compassOn) {
+      removeEventListener('deviceorientationabsolute', onOri, true);
+      removeEventListener('deviceorientation', onOri, true);
+      compassOn = false; S.heading = null;
+      renderCompass(); updateTarget(); fabState();
+      return;
+    }
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const r = await DeviceOrientationEvent.requestPermission();
+        if (r !== 'granted') { toast('لم يُسمح بالوصول إلى البوصلة'); return; }
+      }
+    } catch (err) { toast('تعذّر تشغيل البوصلة'); return; }
+    if ('ondeviceorientationabsolute' in window) addEventListener('deviceorientationabsolute', onOri, true);
+    else addEventListener('deviceorientation', onOri, true);
+    compassOn = true; fabState();
+    toast('البوصلة تعمل. أبعد الهاتف عن المعادن والمغناطيس لدقة أفضل.');
+    setTimeout(() => { if (compassOn && S.heading == null) toast('لا تصل قراءات البوصلة. حرّك الهاتف على شكل رقم 8 لمعايرتها، أو أن الجهاز بلا حساس مغناطيسي.', 6000); }, 3500);
+  }
+  function renderCompass() {
+    const h = S.heading;
+    $('#rose').style.transform = 'rotate(' + (h == null ? 0 : -h) + 'deg)';
+    const ta = $('#tArrow');
+    if (S.target && S.me) {
+      const b = NC.bearing(S.me, S.target);
+      ta.style.display = '';
+      ta.style.transform = 'rotate(' + (h == null ? b : b - h) + 'deg)';
+    } else ta.style.display = 'none';
+    $('#hdg').innerHTML = h == null ? '' : '<span class="ltr">' + Math.round(h) + '°</span> ' + NC.cardinal(h);
+  }
+  function setTarget(t) {
+    S.target = t;
+    closeSheet();
+    if (!S.me) startGPS();
+    updateTarget();
+    toast('تم تعيين الهدف' + (compassOn ? '' : '. شغّل البوصلة ليرشدك إلى الاتجاه.'));
+  }
+  function updateTarget() {
+    const bar = $('#targetBar');
+    if (!S.target) {
+      bar.hidden = true;
+      if (targetLine) { map.removeLayer(targetLine); targetLine = null; }
+      renderCompass();
+      return;
+    }
+    const t = S.target;
+    let html = '<div class="t">الهدف: <b>' + esc(t.name) + '</b>';
+    if (S.me) {
+      const d = NC.distance(S.me, t), b = NC.bearing(S.me, t);
+      html += '<br><b>' + NC.fmtDistance(d) + '</b> · باتجاه ' + NC.cardinalTo(b) + ' (' + Math.round(b) + '°)';
+      if (d < Math.max(8, S.acc || 0)) html += ' · <b>وصلت تقريباً</b>';
+      else if (S.heading != null) {
+        const diff = ((b - S.heading + 540) % 360) - 180;
+        html += '<br><span class="turn">' + (Math.abs(diff) < 10 ? 'الهدف أمامك مباشرة' : (diff > 0 ? 'استدر يميناً ' : 'استدر يساراً ') + Math.round(Math.abs(diff)) + '°') + '</span>';
+      }
+      const ll = [[S.me.lat, S.me.lng], [t.lat, t.lng]];
+      if (!targetLine) targetLine = L.polyline(ll, { color: '#f2d68e', weight: 3, dashArray: '8 8', interactive: false }).addTo(map);
+      else targetLine.setLatLngs(ll);
+    } else html += '<br>بانتظار موقعك من GPS…';
+    bar.innerHTML = html + '</div><button class="x" id="tClose" aria-label="إلغاء الهدف">' + I.close + '</button>';
+    bar.hidden = false;
+    $('#tClose').onclick = () => { S.target = null; updateTarget(); };
+    renderCompass();
+  }
+
+  /* ---------- الأزرار الجانبية ---------- */
+  $('#fabLocate').innerHTML = I.locate;
+  $('#fabBase').innerHTML = I.layers;
+  $('#fabCompass').innerHTML = I.compass;
+  $('#fabKmz').innerHTML = I.file;
+  function fabState() {
+    $('#fabCompass').classList.toggle('on', compassOn);
+    $('#fabKmz').classList.toggle('on', map.hasLayer(importLayer));
+  }
+  $('#fabLocate').onclick = () => {
+    if (S.me) map.setView([S.me.lat, S.me.lng], Math.max(map.getZoom(), 17));
+    else { S.wantLocate = true; startGPS(); toast('جارٍ تحديد موقعك…'); }
+  };
+  $('#fabCompass').onclick = toggleCompass;
+  $('#fabKmz').onclick = () => {
+    if (map.hasLayer(importLayer)) map.removeLayer(importLayer); else importLayer.addTo(map);
+    fabState();
+    toast(map.hasLayer(importLayer) ? 'KMZ: ظاهر' : 'KMZ: مخفي');
+  };
+  $('#fabBase').onclick = () => {
+    const m = $('#baseMenu');
+    if (!m.hidden) { m.hidden = true; return; }
+    m.innerHTML = Object.entries(BASES).map(([k, b]) => '<button data-k="' + k + '" class="' + (k === base ? 'on' : '') + '">' + b.name + '</button>').join('');
+    m.style.top = $('#fabBase').getBoundingClientRect().top + 'px';
+    m.hidden = false;
+  };
+  $('#baseMenu').addEventListener('click', e => {
+    const b = e.target.closest('[data-k]');
+    if (!b) return;
+    setBase(b.dataset.k);
+    $('#baseMenu').hidden = true;
+  });
+
+  /* ---------- البحث ---------- */
+  let searchResults = [];
+  $('#q').addEventListener('input', () => { if (!$('#q').value.trim()) $('#results').hidden = true; });
+  $('#searchForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const q = $('#q').value.trim();
+    if (!q) return;
+    $('#q').blur();
+    const ll = NC.parseLatLng(q);
+    const box = $('#results');
+    if (ll) {
+      box.hidden = true;
+      map.setView([ll.lat, ll.lng], Math.max(map.getZoom(), 17));
+      openContext(ll, 'الإحداثيات المدخلة');
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = '<div class="prog" style="padding:10px 14px"><div class="spin"></div>جارٍ البحث…</div>';
+    try {
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=ar&q=' + encodeURIComponent(q));
+      if (!r.ok) throw new Error();
+      searchResults = await r.json();
+      box.innerHTML = searchResults.length
+        ? searchResults.map((x, i) => '<button type="button" data-i="' + i + '">' + esc(x.name || String(x.display_name).split(',')[0]) + '<small>' + esc(x.display_name) + '</small></button>').join('')
+        : '<p style="padding:10px 14px;margin:0">لا نتائج. جرّب اسماً آخر أو أضف اسم المحافظة.</p>';
+    } catch (err) {
+      box.innerHTML = '<p style="padding:10px 14px;margin:0">تعذّر البحث. تحقق من الاتصال.</p>';
+    }
+  });
+  $('#results').addEventListener('click', e => {
+    const b = e.target.closest('button[data-i]');
+    if (!b) return;
+    const x = searchResults[+b.dataset.i];
+    $('#results').hidden = true;
+    const lat = +x.lat, lng = +x.lon, bb = (x.boundingbox || []).map(Number);
+    if (bb.length === 4 && bb.every(isFinite)) map.fitBounds([[bb[0], bb[2]], [bb[1], bb[3]]], { maxZoom: 17, paddingTopLeft: [10, topH()], paddingBottomRight: [10, 80] });
+    else map.setView([lat, lng], 15);
+    tempLayer.clearLayers();
+    L.circleMarker([lat, lng], { radius: 9, color: '#1d1606', weight: 2, fillColor: '#f2d68e', fillOpacity: 1 })
+      .addTo(tempLayer).bindTooltip(esc(x.name || x.display_name), { className: 'tip', direction: 'top', offset: [0, -8] }).openTooltip()
+      .on('click', () => openContext({ lat, lng }, x.name || 'نتيجة البحث'));
+  });
+
+  /* ---------- المواقع المحفوظة ---------- */
+  const PIN_COLORS = { green: '#4fbf5a', yellow: '#f5d42b', red: '#e03b3b', blue: '#3aa0f0' };
+  const PIN_NAMES = { green: 'أخضر', yellow: 'أصفر', red: 'أحمر', blue: 'أزرق' };
+  let places = store.get('places', []);
+  if (!Array.isArray(places)) places = [];
+  const pinIcon = color => L.divIcon({
+    className: '', iconSize: [30, 40], iconAnchor: [15, 39],
+    html: '<svg class="pin" viewBox="0 0 30 40"><path d="M15 39S2 24 2 14a13 13 0 0 1 26 0c0 10-13 25-13 25Z" fill="' + (PIN_COLORS[color] || PIN_COLORS.green) + '" stroke="#1d1606" stroke-width="1.5"/><circle cx="15" cy="14" r="5" fill="#fff" opacity=".9"/></svg>'
+  });
+  function renderPlaces() {
+    placesLayer.clearLayers();
+    for (const p of places) {
+      L.marker([p.lat, p.lng], { icon: pinIcon(p.color), title: p.name }).addTo(placesLayer).on('click', () => {
+        if (M.on) { M.pts.push({ lat: p.lat, lng: p.lng }); drawMeasure(); renderMeasurePanel(); }
+        else openPlace(p.id);
+      });
+    }
+  }
+  function savePlaces() { store.set('places', places); renderPlaces(); }
+  const colorDot = c => '<i style="display:inline-block;width:12px;height:12px;border-radius:50%;background:' + (PIN_COLORS[c] || PIN_COLORS.green) + ';margin-inline-end:6px;vertical-align:-1px"></i>';
+  const fromMe = p => {
+    if (!S.me) return '';
+    const d = NC.distance(S.me, p), b = NC.bearing(S.me, p);
+    if (d < Math.max(3, (S.acc || 0) / 2)) return '<p class="muted">هذا موقعك الحالي تقريباً.</p>';
+    return '<p class="muted">يبعد عنك <b>' + NC.fmtDistance(d) + '</b> باتجاه ' + NC.cardinalTo(b) + ' (' + Math.round(b) + '°)</p>';
+  };
+
+  function editPlace(p) {
+    const isNew = !p.id;
+    const cur = { id: p.id, name: p.name || '', note: p.note || '', color: p.color || 'green', lat: p.lat, lng: p.lng };
+    openSheet(sheetHead(isNew ? 'دبوس جديد' : 'تعديل الموقع') +
+      '<p class="muted"><span class="ltr">' + llText(cur) + '</span></p>' +
+      '<form id="pf"><label class="f">الاسم<input name="name" maxlength="80" value="' + esc(cur.name) + '" placeholder="مثال: حدود الأرض الشمالية"></label>' +
+      '<div class="chips" role="radiogroup" aria-label="اللون">' + Object.keys(PIN_COLORS).map(c => '<button type="button" class="chip' + (c === cur.color ? ' on' : '') + '" data-act="col" data-c="' + c + '" role="radio" aria-checked="' + (c === cur.color) + '">' + colorDot(c) + PIN_NAMES[c] + '</button>').join('') + '</div>' +
+      '<label class="f">ملاحظة<textarea name="note" rows="3" maxlength="500">' + esc(cur.note) + '</textarea></label>' +
+      '<div class="acts"><button class="btn" type="submit" style="flex:1">حفظ</button><button class="btn ghost" type="button" data-act="close">إلغاء</button></div></form>',
+      {
+        col: b => {
+          cur.color = b.dataset.c;
+          sheet.querySelectorAll('[data-act=col]').forEach(x => { const on = x.dataset.c === cur.color; x.classList.toggle('on', on); x.setAttribute('aria-checked', on); });
+        }
+      });
+    $('#pf').addEventListener('submit', e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      cur.name = String(fd.get('name') || '').trim() || 'موقع ' + (places.length + (isNew ? 1 : 0));
+      cur.note = String(fd.get('note') || '').trim();
+      if (isNew) {
+        cur.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        cur.t = Date.now();
+        places.push(cur);
+      } else {
+        const i = places.findIndex(x => x.id === cur.id);
+        if (i >= 0) places[i] = Object.assign({}, places[i], cur);
+      }
+      savePlaces();
+      closeSheet();
+      toast(isNew ? 'تم حفظ الدبوس' : 'تم التعديل');
+    });
+  }
+
+  function openPlace(id) {
+    const p = places.find(x => x.id === id);
+    if (!p) return;
+    openSheet(sheetHead(colorDot(p.color) + esc(p.name)) +
+      '<p><button class="chip" data-act="copy"><span class="ltr">' + llText(p) + '</span><small>اضغط للنسخ</small></button></p>' +
+      (p.note ? '<p>' + esc(p.note) + '</p>' : '') + fromMe(p) + '<p class="muted" id="ctxElev">الارتفاع التقريبي: …</p>' +
+      '<div class="grid2"><button class="btn" data-act="target">اجعلها هدفاً</button><button class="btn ghost" data-act="analyze">حلّل هنا</button>' +
+      '<button class="btn ghost" data-act="edit">تعديل</button><a class="btn ghost" href="' + gmaps(p) + '" target="_blank" rel="noopener">خرائط Google</a>' +
+      '<button class="btn danger" data-act="del">حذف</button></div>',
+      {
+        copy: () => copyText(llText(p)),
+        target: () => setTarget({ id: p.id, lat: p.lat, lng: p.lng, name: p.name }),
+        analyze: () => runAnalysis({ lat: p.lat, lng: p.lng }, sizeSel),
+        edit: () => editPlace(p),
+        del: b => {
+          if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'اضغط مجدداً للتأكيد'; return; }
+          places = places.filter(x => x.id !== p.id);
+          savePlaces();
+          closeSheet();
+          if (S.target && S.target.id === p.id) { S.target = null; updateTarget(); }
+          toast('تم الحذف');
+        }
+      });
+    fillElev(p);
+  }
+
+  function openPlaces() {
+    const arr = places.map(p => ({ p, d: S.me ? NC.distance(S.me, p) : null }))
+      .sort((a, b) => (a.d != null && b.d != null) ? a.d - b.d : (b.p.t || 0) - (a.p.t || 0));
+    openSheet(sheetHead('مواقعي المحفوظة <span class="muted">(' + places.length + ')</span>') +
+      (places.length
+        ? '<div class="list">' + arr.map(({ p, d }) => '<button class="item" data-act="go" data-id="' + esc(p.id) + '"><span class="dot" style="background:' + (PIN_COLORS[p.color] || PIN_COLORS.green) + '"></span><span class="nm">' + esc(p.name) + '<small>' +
+          (d != null ? 'يبعد ' + NC.fmtDistance(d) + ' باتجاه ' + NC.cardinalTo(NC.bearing(S.me, p)) : '<span class="ltr">' + llText(p, 5) + '</span>') + '</small></span></button>').join('') +
+          '</div><div class="acts"><button class="btn sm ghost" data-act="exp">تصدير الكل (KMZ)</button></div>'
+        : '<p class="muted">لا توجد مواقع محفوظة بعد. اضغط مطولاً على أي نقطة في الخريطة ثم اختر «ضع دبوساً هنا».</p>'),
+      {
+        go: b => {
+          const p = places.find(x => x.id === b.dataset.id);
+          if (!p) return;
+          map.setView([p.lat, p.lng], Math.max(map.getZoom(), 17));
+          openPlace(p.id);
+        },
+        exp: exportPlaces
+      });
+  }
+
+  /* ---------- قائمة الضغط المطول ---------- */
+  function sizeChips() {
+    return '<div class="chips" role="radiogroup" aria-label="حجم مربع التحليل">' + SIZES.map(z => '<button class="chip' + (z.s === sizeSel ? ' on' : '') + '" data-act="size" data-s="' + z.s + '" role="radio" aria-checked="' + (z.s === sizeSel) + '">' + z.l + '<small>' + z.d + '</small></button>').join('') + '</div>';
+  }
+  function pickSize(b) {
+    sizeSel = +b.dataset.s;
+    store.set('size', sizeSel);
+    sheet.querySelectorAll('[data-act=size]').forEach(x => { const on = +x.dataset.s === sizeSel; x.classList.toggle('on', on); x.setAttribute('aria-checked', on); });
+  }
+  function openContext(ll, title) {
+    openSheet(sheetHead(esc(title || 'نقطة على الخريطة')) +
+      '<p><button class="chip" data-act="copy"><span class="ltr">' + llText(ll) + '</span><small>اضغط للنسخ</small></button></p>' + fromMe(ll) +
+      '<p class="muted" id="ctxElev">الارتفاع التقريبي: …</p>' +
+      '<h3 style="font-size:15px;margin-top:14px">تحليل حول هذه النقطة</h3>' + sizeChips() +
+      '<button class="btn" style="width:100%" data-act="analyze">حلّل هذا المربع</button>' +
+      '<div class="grid2"><button class="btn ghost" data-act="pin">ضع دبوساً هنا</button><button class="btn ghost" data-act="target">اجعلها هدفاً</button>' +
+      '<button class="btn ghost" data-act="measure">قِس من هنا</button><a class="btn ghost" href="' + gmaps(ll) + '" target="_blank" rel="noopener">خرائط Google</a></div>',
+      {
+        copy: () => copyText(llText(ll)),
+        size: pickSize,
+        analyze: () => runAnalysis(ll, sizeSel),
+        pin: () => editPlace({ lat: ll.lat, lng: ll.lng }),
+        target: () => setTarget({ lat: ll.lat, lng: ll.lng, name: 'نقطة محددة' }),
+        measure: () => { closeSheet(); startMeasure(false); M.pts.push(ll); drawMeasure(); renderMeasurePanel(); }
+      },
+      () => tempLayer.clearLayers());
+    L.circleMarker([ll.lat, ll.lng], { radius: 9, color: '#1d1606', weight: 2, fillColor: '#f2d68e', fillOpacity: 1, interactive: false }).addTo(tempLayer);
+    fillElev(ll);
+  }
+
+  /* ---------- القياس ---------- */
+  const M = { on: false, area: false, pts: [] };
+  const vxIcon = L.divIcon({ className: '', html: '<div class="vx"></div>', iconSize: [12, 12], iconAnchor: [6, 6] });
+  function startMeasure(area) {
+    closeSheet();
+    pick = null;
+    M.on = true; M.area = !!area; M.pts = [];
+    drawMeasure();
+    panelMode = 'measure';
+    renderMeasurePanel();
+    setNav('measure');
+  }
+  function stopMeasure() {
+    M.on = false; M.pts = [];
+    measureLayer.clearLayers();
+    setNav(null);
+    if (A) renderAnalysisPanel(); else hidePanel();
+  }
+  function drawMeasure() {
+    measureLayer.clearLayers();
+    if (!M.pts.length) return;
+    const ll = M.pts.map(p => [p.lat, p.lng]);
+    const style = { color: '#f2d68e', weight: 3, dashArray: '6 6', interactive: false };
+    if (M.area && M.pts.length >= 3) L.polygon(ll, Object.assign({ fillOpacity: 0.15 }, style)).addTo(measureLayer);
+    else L.polyline(ll, style).addTo(measureLayer);
+    M.pts.forEach(p => L.marker([p.lat, p.lng], { icon: vxIcon, interactive: false, keyboard: false }).addTo(measureLayer));
+  }
+  function measureReady() { return M.area ? M.pts.length >= 3 : M.pts.length >= 2; }
+  function renderMeasurePanel() {
+    let big = '—', sub = 'انقر على الخريطة لإضافة نقاط، أو على دبوس محفوظ.';
+    const n = M.pts.length;
+    if (M.area) {
+      if (n >= 3) {
+        const f = NC.fmtArea(NC.polygonArea(M.pts));
+        big = f.m2;
+        sub = f.donum + ' · ' + f.ha + (f.km2 ? ' · ' + f.km2 : '') + ' · المحيط ' + NC.fmtDistance(NC.pathLength(M.pts.concat([M.pts[0]])));
+      } else if (n) sub = n === 1 ? 'أضف نقطتين أخريين على الأقل.' : 'أضف نقطة واحدة أخرى على الأقل.';
+    } else if (n >= 2) {
+      big = NC.fmtDistance(NC.pathLength(M.pts));
+      const b = NC.bearing(M.pts[n - 2], M.pts[n - 1]);
+      sub = (n === 2 ? 'نقطتان' : n <= 10 ? n + ' نقاط' : n + ' نقطة') + ' · آخر ضلع ' + NC.fmtDistance(NC.distance(M.pts[n - 2], M.pts[n - 1])) + ' باتجاه ' + NC.cardinalTo(b) + ' (' + Math.round(b) + '°)';
+    }
+    panel.innerHTML = '<div class="ph"><h2>قياس</h2><div class="seg"><button data-act="mDist" class="' + (M.area ? '' : 'on') + '">مسافة</button><button data-act="mArea" class="' + (M.area ? 'on' : '') + '">مساحة</button></div><button class="x" data-act="mClose" aria-label="إنهاء القياس">' + I.close + '</button></div>' +
+      '<div class="big">' + big + '</div><div class="subv">' + sub + '</div>' +
+      '<div class="acts"><button class="btn sm ghost" data-act="mUndo"' + (n ? '' : ' disabled') + '>تراجع</button><button class="btn sm ghost" data-act="mClear"' + (n ? '' : ' disabled') + '>مسح</button>' +
+      (S.me ? '<button class="btn sm ghost" data-act="mMe">أضف موقعي</button>' : '') +
+      '<button class="btn sm" data-act="mKmz"' + (measureReady() ? '' : ' disabled') + '>تصدير KMZ</button></div>';
+    panel.hidden = false;
+    layout();
+  }
+
+  /* ---------- التحليل ---------- */
+  let A = null, runId = 0;
+  function looksBlank(img) {
+    const d = img.data;
+    let n = 0, g = 0;
+    for (let i = 0; i < d.length; i += 4 * 37) { n++; if (d[i] > 190 && Math.abs(d[i] - d[i + 1]) < 5 && Math.abs(d[i + 1] - d[i + 2]) < 5) g++; }
+    return g / n > 0.6;
+  }
+  async function loadImagery(center, side) {
+    const z0 = NC.zoomForSide(center.lat, side, 640, 19);
+    for (let z = z0; z >= Math.max(1, z0 - 3); z--) {
+      const box = NC.squareBox(center, side, z);
+      const m = await mosaic(box, ESRI);
+      const bw = box.x1 - box.x0, W = Math.round(Math.min(768, Math.max(96, bw)));
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = W;
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(m.cv, box.x0 - m.ox, box.y0 - m.oy, bw, bw, 0, 0, W, W);
+      const img = { w: W, h: W, data: ctx.getImageData(0, 0, W, W).data };
+      if (z > 16 && z > z0 - 3 && looksBlank(img)) continue;
+      return { box, img, z };
+    }
+    throw new Error('لا توجد صورة واضحة لهذه المنطقة بهذا التكبير');
+  }
+  async function loadDEM(center, side) {
+    const demSide = Math.max(side, 300), ext = demSide * 1.5, M_ = 192, N = 128, off = 32;
+    const zd = NC.zoomForSide(center.lat, ext, M_, 15);
+    const extBox = NC.squareBox(center, ext, zd);
+    const m = await mosaic(extBox, DEM, true);
+    const md = m.ctx.getImageData(0, 0, m.w, m.h);
+    const Eext = NC.sampleDEM({ w: m.w, h: m.h, data: md.data, ox: m.ox, oy: m.oy }, extBox, M_);
+    return { Eext, E: NC.crop(Eext, M_, off, N), M: M_, N, off, cs: demSide / N, demBox: NC.squareBox(center, demSide, zd), demSide };
+  }
+  function rgbaCanvas(Ly) {
+    const c = document.createElement('canvas');
+    c.width = Ly.w; c.height = Ly.h;
+    c.getContext('2d').putImageData(new ImageData(Ly.data, Ly.w, Ly.h), 0, 0);
+    return c;
+  }
+  function upscale(src, O) {
+    const c = document.createElement('canvas');
+    c.width = c.height = O;
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = true;
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(src, 0, 0, O, O);
+    return { c, x };
+  }
+  const rgb = a => 'rgb(' + a.map(Math.round).join(',') + ')';
+  const gradientCSS = fn => 'linear-gradient(90deg,' + [0, 0.25, 0.5, 0.75, 1].map(t => rgb(fn(t)) + ' ' + t * 100 + '%').join(',') + ')';
+  function gridToLL(D, gx, gy) {
+    const b = D.demBox;
+    return NC.unproject(b.x0 + gx / D.N * (b.x1 - b.x0), b.y0 + gy / D.N * (b.y1 - b.y0), b.z);
+  }
+  function areaText(m2) { return m2 >= 10000 ? (m2 / 10000).toFixed(m2 >= 1e5 ? 0 : 1) + ' هكتار' : NC.fmtInt(m2) + ' م²'; }
+
+  function drawContours(x, r, k, N, O) {
+    x.lineCap = 'round'; x.lineJoin = 'round';
+    for (const major of [false, true]) {
+      x.beginPath();
+      for (const s of r.segs) if (s.major === major) { x.moveTo((s.x1 + 0.5) * k, (s.y1 + 0.5) * k); x.lineTo((s.x2 + 0.5) * k, (s.y2 + 0.5) * k); }
+      x.strokeStyle = major ? 'rgba(45,25,8,.95)' : 'rgba(45,25,8,.5)';
+      x.lineWidth = major ? 2.4 : 1.1;
+      x.stroke();
+    }
+    const mark = (i, up, label) => {
+      const px = Math.min(O - 34, Math.max(34, (i % N + 0.5) * k)), py = Math.min(O - 12, Math.max(26, ((i / N | 0) + 0.5) * k));
+      x.beginPath();
+      if (up) { x.moveTo(px, py - 9); x.lineTo(px + 8, py + 6); x.lineTo(px - 8, py + 6); }
+      else { x.moveTo(px, py + 9); x.lineTo(px + 8, py - 6); x.lineTo(px - 8, py - 6); }
+      x.closePath();
+      x.fillStyle = up ? '#ffffff' : '#1f6fd0'; x.strokeStyle = '#111'; x.lineWidth = 1.5;
+      x.fill(); x.stroke();
+      x.direction = 'ltr'; x.textAlign = 'center';
+      x.font = 'bold 15px "IBM Plex Sans Arabic", system-ui, sans-serif';
+      const ty = up ? Math.max(16, py - 14) : Math.min(O - 4, py + 24);
+      x.lineWidth = 4; x.strokeStyle = 'rgba(0,0,0,.75)'; x.strokeText(label, px, ty);
+      x.fillStyle = '#fff'; x.fillText(label, px, ty);
+    };
+    mark(r.stats.imax, true, Math.round(r.stats.max) + ' م');
+    mark(r.stats.imin, false, Math.round(r.stats.min) + ' م');
+  }
+  function drawWater(x, r, k) {
+    x.lineCap = 'round';
+    for (const a of r.arrows) {
+      const len = Math.hypot(a.dx, a.dy), ux = a.dx / len, uy = a.dy / len, cx = a.x * k, cy = a.y * k, L2 = 7;
+      x.beginPath();
+      x.moveTo(cx - ux * L2, cy - uy * L2); x.lineTo(cx + ux * L2, cy + uy * L2);
+      x.moveTo(cx + ux * L2, cy + uy * L2); x.lineTo(cx + ux * L2 - (ux * 5 - uy * 4), cy + uy * L2 - (uy * 5 + ux * 4));
+      x.moveTo(cx + ux * L2, cy + uy * L2); x.lineTo(cx + ux * L2 - (ux * 5 + uy * 4), cy + uy * L2 - (uy * 5 - ux * 4));
+      x.strokeStyle = 'rgba(255,255,255,.7)'; x.lineWidth = 1.6; x.stroke();
+    }
+    const segs = r.streams.slice().sort((a, b) => a.t - b.t);
+    for (const s of segs) {
+      x.beginPath();
+      x.moveTo(s.x1 * k, s.y1 * k); x.lineTo(s.x2 * k, s.y2 * k);
+      x.strokeStyle = rgb(NC.RAMP_WATER(s.t)); x.lineWidth = 1.4 + s.t * 5.5; x.stroke();
+    }
+    const o = r.stats.outlet;
+    x.beginPath(); x.arc(o.x * k, o.y * k, 11, 0, Math.PI * 2);
+    x.fillStyle = 'rgba(10,50,170,.9)'; x.fill();
+    x.lineWidth = 3; x.strokeStyle = '#fff'; x.stroke();
+  }
+
+  function legendFor(k, st) {
+    const meta = LAYERS[k - 1];
+    const bar = (fn, l, r) => '<div dir="ltr"><div class="bar" style="background:' + gradientCSS(fn) + '"></div><div class="barl"><span>' + l + '</span><span>' + r + '</span></div></div>';
+    if (k === 7 || k === 8) {
+      const s2 = A.s2, cls = k === 7 ? NC.NDVI_CLASSES : NC.NDWI_CLASSES, m = st.mean;
+      const interp = k === 7
+        ? (m < 0.1 ? 'معظم المربع أرض عارية أو صخر.' : m < 0.2 ? 'نبات قليل ومتفرق.' : m < 0.4 ? 'غطاء نباتي خفيف إلى متوسط.' : 'غطاء نباتي جيد.')
+        : (m < -0.2 ? 'السطح جاف جداً.' : m < 0 ? 'السطح جاف في معظمه.' : m < 0.2 ? 'رطوبة متوسطة.' : 'رطوبة جيدة.');
+      return '<div class="k">' + cls.map((c, i) => st.share[i] > 0.004 ? '<span><i style="background:' + rgb(c.c) + '"></i>' + c.label + ' <b>' + pct(st.share[i]) + '</b></span>' : '').join('') + '</div>' +
+        (isNaN(m) ? '<p>لا توجد بكسلات صافية في هذه الصورة. اختر تاريخاً آخر من الأسفل.</p>' : '<p>المتوسط في المربع <b>' + m.toFixed(2) + '</b>: ' + interp + '</p>') +
+        '<p>' + meta.read + '</p>' +
+        '<p class="note">نُزّل ' + (s2.bytes / 1e6).toFixed(1) + ' ميغابايت من الصورة. يحتوي بيانات Copernicus Sentinel معدّلة.</p>';
+    }
+    if (k === 2) return bar(NC.RAMP_GREEN, 'تربة أو صخر', 'نبات كثيف') + '<p>' + meta.read + '</p><p>المساحة التي يظهر فيها نبات أخضر: <b>نحو ' + pct(st.greenShare) + '</b> من المربع.</p>';
+    if (k === 4) {
+      const advice = st.mean < 5 ? 'أرض سهلة للزراعة والبناء دون أعمال تسوية كبيرة.' : st.mean < 15 ? 'تحتاج غالباً إلى مصاطب أو تسوية.' : 'منحدرات شديدة: انتبه للانجراف وصعوبة الوصول.';
+      return '<div class="k">' + NC.SLOPE_CLASSES.map((c, i) => st.share[i] > 0.004 ? '<span><i style="background:' + rgb(c.c) + '"></i>' + c.label + ' <b>' + pct(st.share[i]) + '</b></span>' : '').join('') + '</div>' +
+        '<p>متوسط الانحدار <b>' + st.mean.toFixed(1) + '°</b>. ' + advice + '</p><p>' + meta.read + '</p>';
+    }
+    if (k === 5) return bar(NC.RAMP_ELEV, Math.round(st.min) + ' م', Math.round(st.max) + ' م') +
+      '<p>الفاصل بين الخطوط <b>' + st.interval + ' م</b> · فرق الارتفاع <b>' + Math.round(st.max - st.min) + ' م</b></p><p>' + meta.read + '</p>';
+    if (k === 6) return '<p>الاتجاه الرئيسي للجريان: <b>نحو ' + NC.cardinalTo(st.meanBearing) + '</b> (' + Math.round(st.meanBearing) + '°)</p>' +
+      '<p>أكبر نقطة تجمع تستقبل مياه الأمطار من نحو <b>' + areaText(st.catchment) + '</b>.</p>' + bar(NC.RAMP_WATER, 'جريان قليل', 'جريان كبير') + '<p>' + meta.read + '</p>';
+    return '<p>' + meta.read + '</p>';
+  }
+
+  function clearAnalysis() {
+    runId++;
+    if (A) {
+      if (A.overlay) map.removeLayer(A.overlay);
+      if (A.frame) map.removeLayer(A.frame);
+      if (A.inner) map.removeLayer(A.inner);
+    }
+    A = null;
+    if (panelMode === 'analysis') hidePanel();
+  }
+
+  /* ---------- Sentinel-2 (NDVI و NDWI) ---------- */
+  const STAC = 'https://earth-search.aws.element84.com/v1/search';
+  const S2_COLLS = ['sentinel-2-c1-l2a', 'sentinel-2-l2a'];
+  const S2_MIN_SIDE = 600, S2_N = 192;
+  const stacCache = new Map(), tiffCache = new Map(), rangeCache = new Map();
+  let rangeCacheBytes = 0, fzstdP = null;
+  const codecs = {
+    inflate: async u => new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()),
+    zstd: async u => {
+      if (!fzstdP) fzstdP = new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/umd/index.js';
+        s.onload = () => window.fzstd ? res(window.fzstd) : rej(new Error('zstd'));
+        s.onerror = () => { fzstdP = null; rej(new Error('تعذّر تحميل فك ضغط zstd')); };
+        document.head.appendChild(s);
+      });
+      return (await fzstdP).decompress(u);
+    }
+  };
+  const s3https = h => {
+    const m = /^s3:\/\/([^/]+)\/(.+)$/.exec(h || '');
+    return m ? 'https://' + m[1] + '.s3.us-west-2.amazonaws.com/' + m[2] : h;
+  };
+  const fmtDate = (d, short) => new Date(d).toLocaleDateString('ar-SY-u-nu-latn', short ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'long', year: 'numeric' });
+  const daysAgo = d => Math.max(0, Math.round((Date.now() - new Date(d).getTime()) / 864e5));
+  const agoText = n => n === 0 ? 'اليوم' : n === 1 ? 'أمس' : n === 2 ? 'قبل يومين' : n <= 10 ? 'قبل ' + n + ' أيام' : 'قبل ' + n + ' يوماً';
+
+  function rangeReader(url, counter) {
+    return async (start, end) => {
+      const key = url + '#' + start + '-' + end;
+      if (rangeCache.has(key)) return rangeCache.get(key);
+      const ctl = new AbortController();
+      const r = await fetch(url, { headers: { Range: 'bytes=' + start + '-' + (end - 1) }, signal: ctl.signal, credentials: 'omit' });
+      if (r.status === 200) { ctl.abort(); throw new Error('الخادم لا يدعم القراءة الجزئية'); }
+      if (r.status !== 206) throw new Error('HTTP ' + r.status);
+      const b = new Uint8Array(await r.arrayBuffer());
+      counter.bytes += b.length;
+      rangeCache.set(key, b); rangeCacheBytes += b.length;
+      while (rangeCacheBytes > 40e6 && rangeCache.size) {
+        const k0 = rangeCache.keys().next().value;
+        rangeCacheBytes -= rangeCache.get(k0).length; rangeCache.delete(k0);
+      }
+      return b;
+    };
+  }
+  function openTiffCached(url, rr) {
+    if (!tiffCache.has(url)) {
+      const p = NC.openTiff(rr);
+      p.catch(() => tiffCache.delete(url));
+      tiffCache.set(url, p);
+    }
+    return tiffCache.get(url);
+  }
+
+  async function s2Search(b) {
+    const key = [b.w, b.s, b.e, b.n].map(v => v.toFixed(4)).join(',');
+    if (stacCache.has(key)) return stacCache.get(key);
+    const now = new Date(), from = new Date(now.getTime() - 200 * 864e5);
+    const dt = from.toISOString().slice(0, 10) + 'T00:00:00Z/' + now.toISOString().slice(0, 19) + 'Z';
+    const bbox = [b.w, b.s, b.e, b.n].map(v => v.toFixed(6)).join(',');
+    let feats = [];
+    outer: for (const coll of S2_COLLS) {
+      const base = STAC + '?collections=' + coll + '&bbox=' + bbox + '&datetime=' + encodeURIComponent(dt) + '&limit=60';
+      const tries = [base + '&sortby=-properties.datetime&query=' + encodeURIComponent(JSON.stringify({ 'eo:cloud_cover': { lt: 60 } })), base + '&sortby=-properties.datetime', base];
+      for (const u of tries) {
+        let r;
+        try { r = await fetch(u, { credentials: 'omit' }); } catch (e) { throw new Error('تعذّر الاتصال بفهرس الصور (Earth Search)'); }
+        if (!r.ok) continue;
+        const js = await r.json();
+        feats = (js.features || []).filter(f => f.assets && f.assets.red && f.assets.nir && f.assets.scl && f.properties && f.properties.datetime);
+        if (feats.length) break outer;
+        break;
+      }
+    }
+    const byDate = new Map();
+    feats.filter(f => (f.properties['eo:cloud_cover'] ?? 0) <= 60)
+      .sort((x, y) => y.properties.datetime.localeCompare(x.properties.datetime))
+      .forEach(f => {
+        const d = f.properties.datetime.slice(0, 10);
+        if (!byDate.has(d)) byDate.set(d, { date: d, dt: f.properties.datetime, cc: f.properties['eo:cloud_cover'], items: [] });
+        byDate.get(d).items.push(f);
+      });
+    const cands = [...byDate.values()].slice(0, 8);
+    stacCache.set(key, cands);
+    return cands;
+  }
+
+  function itemInfo(f) {
+    const p = f.properties || {}, a = f.assets;
+    const utm = NC.utmFromEPSG(p['proj:epsg'] || p['proj:code'] || a.red['proj:epsg'] || a.red['proj:code'] || '');
+    const cal = k => {
+      const rb = a[k] && a[k]['raster:bands'] && a[k]['raster:bands'][0] || {};
+      return { scale: rb.scale != null ? rb.scale : 1e-4, offset: rb.offset != null ? rb.offset : 0 };
+    };
+    return {
+      utm, platform: String(p.platform || 'sentinel-2').replace(/^sentinel-2([a-d])?$/i, (m, c) => 'Sentinel-2' + (c ? c.toUpperCase() : '')),
+      href: { red: s3https(a.red.href), nir: s3https(a.nir.href), swir16: a.swir16 ? s3https(a.swir16.href) : null, scl: s3https(a.scl.href) },
+      cal: { red: cal('red'), nir: cal('nir'), swir16: cal('swir16') }
+    };
+  }
+
+  async function loadBand(href, grid, utm, counter) {
+    const rr = rangeReader(href, counter), T = await openTiffCached(href, rr);
+    if (!T.geo) throw new Error('الملف بلا مرجع جغرافي');
+    if (T.epsg && utm && T.epsg !== utm.epsg) throw new Error('نظام إحداثيات غير متوقع');
+    const win = NC.windowFor(grid, T.geo, T, 1);
+    const data = await NC.readWindow(T, win.x0, win.y0, win.w, win.h, rr, codecs);
+    return NC.sampleNearest(win, data, grid, T.geo);
+  }
+
+  /** يختار أوضح صورة حديثة (أو التاريخ المطلوب) ويقرأ منها القنوات اللازمة فقط */
+  async function loadS2(an, pickIdx, alive) {
+    const s2Side = Math.max(an.side, S2_MIN_SIDE), box = NC.squareBox(an.center, s2Side, 17);
+    if (!an.s2c) an.s2c = await s2Search(box.bounds);
+    const cands = an.s2c;
+    if (!cands.length) throw new Error('لا توجد صور Sentinel-2 قليلة الغيوم لهذه المنطقة في الأشهر الستة الأخيرة.');
+    const counter = { bytes: 0 }, order = pickIdx != null ? [pickIdx] : cands.map((c, i) => i).slice(0, 4);
+    const grids = new Map();
+    let best = null;
+    search: for (const ci of order) {
+      for (const f of cands[ci].items) {
+        const info = itemInfo(f);
+        if (!info.utm) continue;
+        if (!grids.has(info.utm.epsg)) grids.set(info.utm.epsg, NC.utmGrid(box, S2_N, info.utm));
+        const grid = grids.get(info.utm.epsg);
+        const scl = await loadBand(info.href.scl, grid, info.utm, counter);
+        if (!alive()) return null;
+        let valid = 0, clear = 0;
+        for (const v of scl) if (v) { valid++; if (!NC.SCL_BAD.has(v)) clear++; }
+        const q = { ci, f, info, grid, scl, validShare: valid / scl.length, clearShare: clear / scl.length };
+        if (!best || q.clearShare > best.clearShare) best = q;
+        if (q.validShare > 0.95 && q.clearShare > 0.85) break search;
+      }
+    }
+    if (!best || best.validShare < 0.05) throw new Error('صورة هذا التاريخ لا تغطي المربع.');
+    const keys = ['red', 'nir', 'swir16'];
+    const vals = await Promise.all(keys.map(k => best.info.href[k] ? loadBand(best.info.href[k], best.grid, best.info.utm, counter) : Promise.resolve(new Float32Array(S2_N * S2_N))));
+    const bands = { scl: best.scl };
+    keys.forEach((k, i) => { bands[k] = vals[i]; });
+    return Object.assign(best, { bands, box, s2Side, N: S2_N, bytes: counter.bytes });
+  }
+
+  async function runS2(id, pickIdx) {
+    const an = A, tok = an.s2tok = (an.s2tok || 0) + 1;
+    const alive = () => id === runId && an.s2tok === tok;
+    an.status.s2 = 'wait';
+    delete an.layers[7]; delete an.layers[8];
+    try {
+      const r = await loadS2(an, pickIdx, alive);
+      if (!r || !alive()) return;
+      const ix = NC.s2Indices(r.bands, r.info.cal), bb = r.box.bounds;
+      an.s2 = r; an.s2.ix = ix;
+      for (const [k, kind] of [[7, 'ndvi'], [8, 'ndwi']]) {
+        const ly = NC.layerIndex(ix[kind], ix.mask, r.N, kind), c = rgbaCanvas(ly);
+        an.layers[k] = { canvas: c, url: c.toDataURL('image/png'), bounds: bb, side: r.s2Side, pixel: true, legend: legendFor(k, ly.stats),
+          head: '<p class="s2head">صورة <b>' + fmtDate(r.f.properties.datetime) + '</b> (' + agoText(daysAgo(r.f.properties.datetime)) + ') من ' + esc(r.info.platform) + ' · غيوم أو ظلال داخل المربع <b>' + Math.round(ix.cloudShare * 100) + '%</b>' +
+            (ix.cloudShare > 0.5 ? '<br><b>معظم المربع تحت الغيوم في هذا التاريخ، فاختر تاريخاً آخر.</b>' : '') + '</p>' };
+        await tick();
+        if (!alive()) return;
+      }
+      an.status.s2 = 'ok';
+    } catch (e) {
+      if (!alive()) return;
+      an.status.s2 = 'fail';
+      an.err.s2 = (/fetch|network|load failed/i.test(e.message || '') ? 'تعذّر الوصول إلى صور Sentinel-2. تحقق من الاتصال.' : 'تعذّر تحميل صور Sentinel-2: ' + (e.message || 'خطأ'));
+    }
+    if (alive()) { if (an.cur >= 7) showLayer(an.cur); else renderAnalysisPanel(); }
+  }
+  function s2DateChips() {
+    if (!A || !A.s2c || !A.s2c.length) return '';
+    const sel = A.s2 ? A.s2.ci : -1;
+    return '<div class="chips dates" aria-label="تواريخ الصور المتاحة">' + A.s2c.map((c, i) =>
+      '<button class="chip' + (i === sel ? ' on' : '') + '" data-act="s2date" data-i="' + i + '">' + fmtDate(c.dt, true) + '<small>غيوم المشهد ' + Math.round(c.cc || 0) + '%</small></button>').join('') + '</div>';
+  }
+
+  async function runAnalysis(center, side) {
+    closeSheet();
+    if (M.on) { M.on = false; M.pts = []; measureLayer.clearLayers(); setNav(null); }
+    pick = null;
+    clearAnalysis();
+    const id = runId;
+    const b0 = NC.squareBox(center, side, 19).bounds, rb = [[b0.s, b0.w], [b0.n, b0.e]];
+    A = { id, center: { lat: center.lat, lng: center.lng }, side, layers: {}, status: { img: 'wait', dem: 'wait', s2: 'wait' }, err: {}, cur: 1, opacity: store.get('opacity', 0.85), imgBounds: rb, dem: null, s2: null };
+    A.frame = L.rectangle(rb, { color: '#f2d68e', weight: 2, fill: false, interactive: false }).addTo(map);
+    A.inner = L.rectangle(rb, { color: '#ffffff', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
+    panelMode = 'analysis';
+    renderAnalysisPanel();
+    map.fitBounds(rb, { paddingTopLeft: [16, topH() + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 20 });
+
+    const imgJob = loadImagery(center, side).then(async r => {
+      if (id !== runId) return;
+      const bb = r.box.bounds, set = (k, Ly, st) => { const c = rgbaCanvas(Ly); A.layers[k] = { canvas: c, url: c.toDataURL('image/png'), bounds: bb, side, legend: legendFor(k, st) }; };
+      set(1, NC.layerContrast(r.img)); if (A.cur === 1) showLayer(1); await tick(); if (id !== runId) return;
+      const v = NC.layerVARI(r.img); set(2, v, v.stats); await tick(); if (id !== runId) return;
+      set(3, NC.layerEdges(r.img));
+      A.status.img = 'ok';
+    }).catch(e => { if (id === runId) { A.status.img = 'fail'; A.err.img = 'تعذّرت قراءة صورة القمر الصناعي: ' + (e.message || 'خطأ في الاتصال'); } });
+
+    const demJob = loadDEM(center, side).then(async D => {
+      if (id !== runId) return;
+      A.dem = D;
+      const O = 512, k = O / D.N, bb = D.demBox.bounds;
+      const put = (n, c, st) => { A.layers[n] = { canvas: c, url: c.toDataURL('image/png'), bounds: bb, side: D.demSide, legend: legendFor(n, st) }; };
+      const s4 = NC.layerSlope(D.E, D.N, D.cs);
+      put(4, upscale(rgbaCanvas(s4), O).c, s4.stats); await tick(); if (id !== runId) return;
+      const s5 = NC.layerContours(D.E, D.N, D.cs), u5 = upscale(rgbaCanvas(s5), O);
+      drawContours(u5.x, s5, k, D.N, O); put(5, u5.c, s5.stats); await tick(); if (id !== runId) return;
+      const s6 = NC.layerWater(D.Eext, D.M, D.off, D.N, D.cs), u6 = upscale(rgbaCanvas(s6), O);
+      drawWater(u6.x, s6, k); put(6, u6.c, s6.stats);
+      A.outletLL = gridToLL(D, s6.stats.outlet.x, s6.stats.outlet.y);
+      A.status.dem = 'ok';
+    }).catch(e => { if (id === runId) { A.status.dem = 'fail'; A.err.dem = 'تعذّر تحميل بيانات الارتفاع: ' + (e.message || 'خطأ في الاتصال'); } });
+
+    imgJob.then(() => {
+      if (id !== runId) return;
+      if (A.status.img === 'fail' && A.cur <= 3) { A.cur = 4; }
+      showLayer(A.cur);
+    });
+    demJob.then(() => { if (id !== runId) return; if ((A.cur >= 4 && A.cur <= 6) || A.status.img === 'fail') showLayer(A.cur); else renderAnalysisPanel(); });
+    // Sentinel-2 يبدأ بعد الطبقات الأساسية حتى لا يزاحمها على الاتصال
+    Promise.allSettled([imgJob, demJob]).then(() => { if (id === runId) runS2(id); });
+  }
+
+  function showLayer(k) {
+    if (!A) return;
+    A.cur = k;
+    if (A.overlay) { map.removeLayer(A.overlay); A.overlay = null; }
+    const ly = A.layers[k];
+    if (ly) {
+      const b = [[ly.bounds.s, ly.bounds.w], [ly.bounds.n, ly.bounds.e]];
+      A.overlay = L.imageOverlay(ly.url, b, { opacity: A.opacity, interactive: false, className: ly.pixel ? 's2px' : '' }).addTo(map);
+      A.frame.setBounds(b);
+      if (ly.side > A.side) A.inner.addTo(map).bringToFront(); else if (map.hasLayer(A.inner)) map.removeLayer(A.inner);
+    }
+    renderAnalysisPanel();
+  }
+
+  const WAIT_TEXT = { img: 'جارٍ تحميل صورة القمر الصناعي وتحليلها…', dem: 'جارٍ تحميل بيانات الارتفاع وحساب التضاريس…', s2: 'جارٍ البحث عن أوضح صورة Sentinel-2 حديثة وقراءة قنواتها…' };
+  function renderAnalysisPanel() {
+    if (!A || panelMode !== 'analysis') return;
+    const meta = LAYERS[A.cur - 1], ly = A.layers[A.cur];
+    const strip = LAYERS.map((m, i) => {
+      const k = i + 1, st = A.status[m.src], ready = !!A.layers[k];
+      const dis = st === 'fail' && m.src !== 's2';
+      return '<button data-act="layer" data-k="' + k + '" class="' + (A.cur === k ? 'on' : '') + (!ready && st === 'wait' ? ' wait' : '') + '"' + (dis ? ' disabled' : '') + ' aria-pressed="' + (A.cur === k) + '"><b>' + k + '</b><span>' + m.short + '</span></button>';
+    }).join('');
+    let body;
+    if (!ly) {
+      body = A.status[meta.src] === 'fail'
+        ? '<p class="legend note">' + esc(A.err[meta.src]) + '</p>' + (meta.src === 's2' ? s2DateChips() : '')
+        : '<div class="prog"><div class="spin"></div>' + WAIT_TEXT[meta.src] + '</div>';
+    } else {
+      let note = '';
+      if (ly.side > A.side) note = meta.src === 'dem'
+        ? '<p class="note">تُعرض على مربع ' + sideLabel(ly.side) + ' حول النقطة (المربع المنقّط هو مربعك)، لأن دقة بيانات الارتفاع نحو 30 م.</p>'
+        : '<p class="note">تُعرض على مربع ' + sideLabel(ly.side) + ' حول النقطة (المربع المنقّط هو مربعك)، لأن دقة Sentinel-2 عشرة أمتار.</p>';
+      body = '<div class="opac"><span>الشفافية</span><input type="range" min="0" max="100" value="' + Math.round(A.opacity * 100) + '" data-input="opacity" aria-label="شفافية الطبقة"><span class="ltr">' + Math.round(A.opacity * 100) + '%</span></div>' +
+        '<div class="legend">' + (ly.head ? ly.head + s2DateChips() : '') + '<p><b>' + meta.name + '</b>: ' + meta.what + '</p>' + ly.legend + note + '<p class="note">' + meta.limit + '</p></div>';
+    }
+    const any = Object.keys(A.layers).length > 0;
+    panel.innerHTML = '<div class="ph"><h2>تحليل ' + sideLabel(A.side) + ' <small class="ltr" style="font-weight:400;color:var(--muted)">' + llText(A.center, 5) + '</small></h2><button class="x" data-act="aClose" aria-label="إغلاق التحليل">' + I.close + '</button></div>' +
+      '<div class="strip">' + strip + '</div>' + body +
+      '<div class="acts"><button class="btn sm" data-act="kmz"' + (any ? '' : ' disabled') + '>تصدير KMZ</button>' +
+      (A.dem ? '<button class="btn sm ghost" data-act="xyz">XYZ للارتفاعات</button>' : '') +
+      (A.s2 && A.status.s2 === 'ok' ? '<button class="btn sm ghost" data-act="s2csv">CSV للمؤشرات</button>' : '') +
+      '<button class="btn sm ghost" data-act="aSave">حفظ كموقع</button><button class="btn sm ghost" data-act="help">شرح الطبقات</button></div>';
+    panel.hidden = false;
+    layout();
+  }
+
+  /* ---------- أحداث اللوحة السفلية الثابتة ---------- */
+  panel.addEventListener('input', e => {
+    if (e.target.dataset.input !== 'opacity' || !A) return;
+    A.opacity = e.target.value / 100;
+    if (A.overlay) A.overlay.setOpacity(A.opacity);
+    e.target.nextElementSibling.textContent = e.target.value + '%';
+    store.set('opacity', A.opacity);
+  });
+  panel.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    const act = b.dataset.act;
+    const acts = {
+      layer: () => showLayer(+b.dataset.k),
+      aClose: clearAnalysis,
+      kmz: exportAnalysisKMZ,
+      xyz: exportXYZ,
+      s2csv: exportS2CSV,
+      s2date: () => { if (A && A.s2c) { runS2(A.id, +b.dataset.i); if (A.cur >= 7) showLayer(A.cur); else renderAnalysisPanel(); } },
+      aSave: () => editPlace({ lat: A.center.lat, lng: A.center.lng, name: 'موقع تحليل ' + sideLabel(A.side) }),
+      help: openLayersHelp,
+      mDist: () => { M.area = false; drawMeasure(); renderMeasurePanel(); },
+      mArea: () => { M.area = true; drawMeasure(); renderMeasurePanel(); },
+      mClose: stopMeasure,
+      mUndo: () => { M.pts.pop(); drawMeasure(); renderMeasurePanel(); },
+      mClear: () => { M.pts = []; drawMeasure(); renderMeasurePanel(); },
+      mMe: () => { if (S.me) { M.pts.push({ lat: S.me.lat, lng: S.me.lng }); drawMeasure(); renderMeasurePanel(); } },
+      mKmz: exportMeasureKMZ
+    };
+    if (acts[act]) acts[act]();
+  });
+
+  /* ---------- التصدير والاستيراد ---------- */
+  async function saveFile(blob, name) {
+    const file = new File([blob], name, { type: blob.type });
+    if (isIOS && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    toast('تم حفظ الملف: ' + name, 3500);
+  }
+  const kmzBlob = files => new Blob([NC.zipStore(files)], { type: 'application/vnd.google-earth.kmz' });
+  const enc = s => new TextEncoder().encode(s);
+
+  async function exportAnalysisKMZ() {
+    if (!A) return;
+    const files = [], overlays = [];
+    for (let k = 1; k <= LAYERS.length; k++) {
+      const ly = A.layers[k];
+      if (!ly) continue;
+      const blob = await new Promise(r => ly.canvas.toBlob(r, 'image/png'));
+      const name = 'layers/layer' + k + '.png';
+      files.push({ name, data: new Uint8Array(await blob.arrayBuffer()) });
+      overlays.push({ name: k + ' - ' + LAYERS[k - 1].name, href: name, bounds: ly.bounds, visible: k === A.cur, description: LAYERS[k - 1].what + ' ' + LAYERS[k - 1].limit });
+    }
+    const placemarks = [{ name: 'مركز التحليل', lat: A.center.lat, lng: A.center.lng, color: 'yellow' }];
+    if (A.outletLL) placemarks.push({ name: 'أكبر نقطة تجمع لمياه الأمطار', lat: A.outletLL.lat, lng: A.outletLL.lng, color: 'blue' });
+    const s2note = A.s2 && A.layers[7] ? ' · طبقتا NDVI وNDWI من صورة Sentinel-2 بتاريخ ' + A.s2.f.properties.datetime.slice(0, 10) + ' (يحتوي بيانات Copernicus Sentinel معدّلة)' : '';
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — تحليل ' + sideLabel(A.side), description: llText(A.center) + ' · ' + new Date().toLocaleString('ar') + s2note, overlays, placemarks });
+    files.unshift({ name: 'doc.kml', data: enc(kml) });
+    saveFile(kmzBlob(files), 'narsis-analysis-' + stamp() + '.kmz');
+  }
+  function exportXYZ() {
+    const D = A && A.dem;
+    if (!D) return;
+    const rows = ['lon,lat,elev_m'];
+    for (let j = 0; j < D.N; j++) for (let i = 0; i < D.N; i++) {
+      const ll = gridToLL(D, i + 0.5, j + 0.5);
+      rows.push(ll.lng.toFixed(7) + ',' + ll.lat.toFixed(7) + ',' + D.E[j * D.N + i].toFixed(2));
+    }
+    saveFile(new Blob([rows.join('\n') + '\n'], { type: 'text/csv' }), 'narsis-dem-' + stamp() + '.csv');
+    toast('الملف يحوي ' + NC.fmtInt(D.N * D.N) + ' نقطة على مربع ' + sideLabel(D.demSide) + '. الدقة الأصلية للبيانات نحو 30 م.', 5000);
+  }
+  function exportS2CSV() {
+    const r = A && A.s2;
+    if (!r || !r.ix) return;
+    const rows = ['lon,lat,ndvi,ndwi,scl,date'], b = r.box, N = r.N, d = r.f.properties.datetime.slice(0, 10);
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const k = j * N + i, ll = NC.unproject(b.x0 + (i + 0.5) / N * (b.x1 - b.x0), b.y0 + (j + 0.5) / N * (b.y1 - b.y0), b.z);
+      const f = v => isNaN(v) || r.ix.mask[k] ? '' : v.toFixed(4);
+      rows.push(ll.lng.toFixed(7) + ',' + ll.lat.toFixed(7) + ',' + f(r.ix.ndvi[k]) + ',' + f(r.ix.ndwi[k]) + ',' + r.bands.scl[k] + ',' + d);
+    }
+    saveFile(new Blob([rows.join('\n') + '\n'], { type: 'text/csv' }), 'narsis-ndvi-ndwi-' + d + '.csv');
+    toast('القيم الفارغة: غيوم أو ظلال أو خارج الصورة. العمود scl تصنيف المشهد من ESA.', 5000);
+  }
+  function exportMeasureKMZ() {
+    if (!measureReady()) return;
+    const val = M.area ? NC.fmtArea(NC.polygonArea(M.pts)).m2 : NC.fmtDistance(NC.pathLength(M.pts));
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — قياس', lines: [{ name: (M.area ? 'مساحة ' : 'مسافة ') + val, points: M.pts, closed: M.area }] });
+    saveFile(kmzBlob([{ name: 'doc.kml', data: enc(kml) }]), 'narsis-measure-' + stamp() + '.kmz');
+  }
+  function exportPlaces() {
+    if (!places.length) return;
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — مواقعي', placemarks: places.map(p => ({ name: p.name, description: p.note, lat: p.lat, lng: p.lng, color: p.color })) });
+    saveFile(kmzBlob([{ name: 'doc.kml', data: enc(kml) }]), 'narsis-places-' + stamp() + '.kmz');
+  }
+
+  const inflateRaw = async u8 => {
+    if (typeof DecompressionStream === 'undefined') throw new Error('المتصفح قديم ولا يفك ضغط هذا الملف');
+    return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  };
+  $('#fileIn').addEventListener('change', async e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let text, files = null;
+      if (buf[0] === 0x50 && buf[1] === 0x4b) {
+        files = await NC.unzip(buf, inflateRaw);
+        const k = [...files.keys()].find(n => /\.kml$/i.test(n));
+        if (!k) throw new Error('لا يحتوي الملف على KML');
+        text = new TextDecoder().decode(files.get(k));
+      } else text = new TextDecoder().decode(buf);
+      const res = NC.parseKML(text, DOMParser);
+      let count = 0;
+      for (const p of res.placemarks) {
+        if (!p.coords.length) continue;
+        const ll = p.coords.map(c => [c.lat, c.lng]);
+        const ly = p.type === 'point' ? L.circleMarker(ll[0], { radius: 7, color: '#1d1606', weight: 2, fillColor: '#f2d68e', fillOpacity: 1 })
+          : p.type === 'line' ? L.polyline(ll, { color: '#f2d68e', weight: 3 })
+            : L.polygon(ll, { color: '#f2d68e', weight: 2, fillOpacity: 0.12 });
+        if (p.name) ly.bindTooltip(esc(p.name), { className: 'tip' });
+        ly.addTo(importLayer);
+        count++;
+      }
+      for (const o of res.overlays) {
+        if (![o.n, o.s, o.e, o.w].every(isFinite)) continue;
+        let url = /^https?:/i.test(o.href) ? o.href : '';
+        if (files) {
+          const key = [...files.keys()].find(n => n === o.href || n.endsWith('/' + o.href) || o.href.endsWith('/' + n));
+          if (key) url = URL.createObjectURL(new Blob([files.get(key)]));
+        }
+        if (!url) continue;
+        L.imageOverlay(url, [[o.s, o.w], [o.n, o.e]], { opacity: 0.85 }).addTo(importLayer);
+        count++;
+      }
+      if (!count) throw new Error('لم أجد عناصر قابلة للعرض');
+      if (!map.hasLayer(importLayer)) importLayer.addTo(map);
+      const bnd = importLayer.getBounds();
+      if (bnd.isValid()) map.fitBounds(bnd, { maxZoom: 18, paddingTopLeft: [10, topH()] });
+      $('#fabKmz').hidden = false;
+      fabState();
+      toast('تم استيراد ' + count + (count >= 3 && count <= 10 ? ' عناصر' : ' عنصراً') + ' من ' + f.name, 3500);
+    } catch (err) {
+      toast('تعذّرت قراءة الملف: ' + (err.message || err), 4500);
+    }
+  });
+
+  /* ---------- الشريط السفلي ---------- */
+  let pick = null;
+  const NAV = [['measure', 'قياس', I.ruler], ['analyze', 'تحليل', I.scan], ['pin', 'دبوس', I.pin], ['places', 'مواقعي', I.list], ['more', 'المزيد', I.more]];
+  $('#tools').innerHTML = NAV.map(([k, l, ic]) => '<button data-nav="' + k + '">' + ic + '<span>' + l + '</span></button>').join('');
+  function setNav(k) { document.querySelectorAll('#tools [data-nav]').forEach(b => b.classList.toggle('on', b.dataset.nav === k)); }
+  $('#tools').addEventListener('click', e => {
+    const b = e.target.closest('[data-nav]');
+    if (!b) return;
+    ({ measure: navMeasure, analyze: navAnalyze, pin: navPin, places: openPlaces, more: openMore })[b.dataset.nav]();
+  });
+  function navMeasure() { if (M.on) stopMeasure(); else startMeasure(false); }
+  function navAnalyze() {
+    if (A && panelMode !== 'analysis') {
+      if (M.on) { M.on = false; M.pts = []; measureLayer.clearLayers(); setNav(null); }
+      panelMode = 'analysis'; renderAnalysisPanel(); return;
+    }
+    openSheet(sheetHead('تحليل مركز الخريطة') +
+      '<p class="muted">حرّك الخريطة حتى تكون العلامة فوق المكان، أو اضغط مطولاً على أي نقطة في الخريطة.</p>' + sizeChips() +
+      '<button class="btn" style="width:100%" data-act="go">حلّل هذا المربع</button>',
+      { size: pickSize, go: () => { const c = map.getCenter(); runAnalysis({ lat: c.lat, lng: c.lng }, sizeSel); } });
+    back.hidden = true;
+    $('#crosshair').hidden = false;
+  }
+  function navPin() {
+    const startPick = () => {
+      closeSheet();
+      if (M.on) stopMeasure();
+      pick = ll => editPlace({ lat: ll.lat, lng: ll.lng });
+      toast('انقر على الخريطة حيث تريد الدبوس', 4000);
+    };
+    if (!S.me) { startPick(); return; }
+    openSheet(sheetHead('أين تضع الدبوس؟') +
+      '<div class="grid2"><button class="btn" data-act="me">عند موقعي الآن</button><button class="btn ghost" data-act="tap">أنقر على الخريطة</button></div>' +
+      '<p class="muted">دقة موقعك الآن ±' + Math.round(S.acc) + ' م.</p>',
+      { me: () => editPlace({ lat: S.me.lat, lng: S.me.lng }), tap: startPick });
+  }
+
+  map.on('click', e => {
+    $('#results').hidden = true;
+    $('#baseMenu').hidden = true;
+    if (M.on) { M.pts.push({ lat: e.latlng.lat, lng: e.latlng.lng }); drawMeasure(); renderMeasurePanel(); return; }
+    if (pick) { const f = pick; pick = null; f({ lat: e.latlng.lat, lng: e.latlng.lng }); }
+  });
+  map.on('contextmenu', e => {
+    if (M.on) return;
+    pick = null;
+    openContext({ lat: e.latlng.lat, lng: e.latlng.lng });
+  });
+
+  /* ---------- المزيد والتعليمات ---------- */
+  let deferredPrompt = null;
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredPrompt = e; });
+  const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+  function openMore() {
+    const install = standalone() ? '' : deferredPrompt
+      ? '<button class="item" data-act="install"><span class="nm">ثبّت التطبيق على الشاشة الرئيسية<small>يعمل بعدها بملء الشاشة كأي تطبيق</small></span></button>'
+      : isIOS ? '<div class="item"><span class="nm">لتثبيته على iPhone<small>اضغط زر المشاركة في Safari ثم «إضافة إلى الشاشة الرئيسية».</small></span></div>' : '';
+    openSheet(sheetHead('المزيد') + '<div class="list">' +
+      '<button class="item" data-act="imp"><span class="nm">استيراد ملف KMZ أو KML<small>من Google Earth أو Global Mapper أو أي تطبيق آخر</small></span></button>' +
+      (importLayer.getLayers().length ? '<button class="item" data-act="clr"><span class="nm">إزالة الملفات المستوردة</span></button>' : '') +
+      '<button class="item" data-act="exp"' + (places.length ? '' : ' disabled') + '><span class="nm">تصدير كل مواقعي (KMZ)<small>' + places.length + ' موقع محفوظ</small></span></button>' +
+      install +
+      '<button class="item" data-act="guide"><span class="nm">طريقة الاستخدام</span></button>' +
+      '<button class="item" data-act="help"><span class="nm">شرح طبقات التحليل الثماني</span></button>' +
+      '<button class="item" data-act="about"><span class="nm">عن التطبيق ومصادر البيانات</span></button></div>',
+      {
+        imp: () => { $('#fileIn').click(); closeSheet(); },
+        clr: () => { importLayer.clearLayers(); $('#fabKmz').hidden = true; closeSheet(); toast('أُزيلت الملفات المستوردة'); },
+        exp: () => { exportPlaces(); closeSheet(); },
+        install: () => { const p = deferredPrompt; deferredPrompt = null; closeSheet(); if (p) p.prompt(); },
+        guide: () => openGuide(false),
+        help: openLayersHelp,
+        about: openAbout
+      });
+  }
+  function openGuide(first) {
+    openSheet('<h3>أهلاً بك في المهندس نرسيس</h3><p class="muted">أدوات مساحة وتحليل للأرض فوق صور الأقمار الصناعية. مجاني بالكامل، بلا حساب ولا رصيد، ومواقعك تبقى على جهازك.</p>' +
+      '<ol class="steps"><li>ابحث في الشريط العلوي باسم مكان، أو الصق إحداثيات أو رابط خرائط Google.</li>' +
+      '<li><b>اضغط مطولاً</b> على أي نقطة في الخريطة: حلّلها، أو ضع دبوساً، أو اجعلها هدفاً تمشي إليه بالبوصلة.</li>' +
+      '<li>في التحليل اختر حجم المربع، ثم تنقّل بين الطبقات الثماني (ومنها NDVI والرطوبة من Sentinel-2) وحرّك الشفافية لتقارنها بالصورة.</li>' +
+      '<li>أداة <b>القياس</b> تحسب المسافة والمساحة بالمتر المربع والدونم والهكتار.</li>' +
+      '<li>صدّر النتائج بصيغة KMZ لـ Google Earth، أو XYZ لـ Surfer وGlobal Mapper.</li></ol>' +
+      '<div class="honest"><b>بصراحة:</b> صور الأقمار الصناعية ترى سطح الأرض فقط: النبات والتربة والخطوط والتضاريس. لا ترى ما تحت التراب، ولا يوجد تطبيق هاتف يكشف الذهب أو الآثار المدفونة. والتنقيب عن الآثار دون ترخيص مخالف للقانون في سوريا ومعظم الدول.</div>' +
+      '<div class="acts"><button class="btn" style="flex:1" data-act="go">' + (first ? 'فهمت، ابدأ' : 'حسناً') + '</button></div>',
+      { go: () => { closeSheet(); if (first) { S.wantLocate = true; startGPS(); } } },
+      () => store.set('seen', 1));
+  }
+  function openLayersHelp() {
+    openSheet(sheetHead('طبقات التحليل الثماني') + '<div class="list">' + LAYERS.map((m, i) =>
+      '<div class="item" style="display:block"><b>' + (i + 1) + ' · ' + m.name + '</b> <small class="muted">' + SRC_NAME[m.src] + '</small>' +
+      '<p style="margin:6px 0">' + m.what + '</p><p style="margin:6px 0">' + m.read + '</p><p class="muted" style="margin:6px 0">' + m.limit + '</p></div>').join('') + '</div>');
+  }
+  function openAbout() {
+    openSheet(sheetHead('عن المهندس نرسيس') +
+      '<p>الإصدار 1.1 · مجاني بالكامل، بلا حساب ولا إعلانات. مواقعك المحفوظة تبقى في متصفح جهازك فقط ولا تُرسل إلى أي خادم.</p>' +
+      '<h3 style="font-size:15px">مصادر البيانات</h3><ul class="steps">' +
+      '<li>صور الأقمار الصناعية: Esri World Imagery (Esri، Maxar، Earthstar Geographics).</li>' +
+      '<li>الخرائط: OpenStreetMap وOpenTopoMap.</li>' +
+      '<li>الارتفاعات: Terrain Tiles على AWS Open Data (من Mapzen، تجمع SRTM وغيرها)، بدقة نحو 30 م في معظم المناطق.</li>' +
+      '<li>مؤشرا NDVI والرطوبة: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
+      '<li>البحث بالأسماء: Nominatim من OpenStreetMap.</li>' +
+      '<li>مكتبة الخرائط: Leaflet.</li></ul>' +
+      '<h3 style="font-size:15px">حدود الدقة</h3><p class="muted">GPS الهاتف بين ±3 و±20 م عادة. صور الأقمار قد يكون عمرها سنوات. بيانات الارتفاع للتضاريس العامة فقط، ولا تغني عن رفع مساحي للأعمال الهندسية.</p>');
+  }
+
+  addEventListener('offline', () => toast('أنت غير متصل. القياس والمواقع تعمل، أما الخرائط والتحليل فتحتاج الإنترنت.', 5000));
+
+  /* ---------- البدء ---------- */
+  renderPlaces();
+  fabState();
+  renderCompass();
+  layout();
+  gpsText('اضغط هنا أو على زر الموقع لتحديد مكانك');
+  if (!store.get('seen', 0)) openGuide(true);
+  else if (navigator.permissions && navigator.permissions.query) {
+    navigator.permissions.query({ name: 'geolocation' }).then(r => { if (r.state === 'granted') startGPS(); }).catch(() => {});
+  }
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();

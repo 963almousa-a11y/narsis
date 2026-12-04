@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f3527">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="المهندس نرسيس">
+<meta name="description" content="أدوات مساحة وتحليل تضاريس ومياه سطحية فوق صور الأقمار الصناعية — مجاني بالكامل">
+<title>المهندس نرسيس</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;700&display=swap">
+<style>
+/* VOICE: أداة ميدانية هادئة وواضحة، عربية أولاً
+   IDEA: لوح المساح — خريطة كاملة وأدوات على الحواف كأنها مسطرة وبوصلة فوق ورقة
+   PICTURE: الخريطة نفسها، والطبقات الست فوقها
+   COLOUR and TYPE: أخضر الشعار الداكن، ذهبي للفعل، أزرق للماء فقط؛ IBM Plex Sans Arabic
+   LAYOUT: رأس مضغوط، أزرار جانبية، لوحة سفلية تتمدد، شريط أدوات ثابت */
+:root{color-scheme:dark;--deep:#0f3527;--deep2:#174836;--panel:rgba(10,30,22,.95);--line:rgba(216,178,94,.24);--gold:#d8b25e;--gold2:#f2d68e;--leaf:#8fc35a;--ink:#f4f0e4;--muted:#a9b7a7;--danger:#e8705f;--water:#4aa8ff;--sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px);--navH:62px;--bottom:calc(var(--navH) + var(--sb));--top:120px}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;background:var(--deep);color:var(--ink);font:15px/1.5 'IBM Plex Sans Arabic',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--gold2);outline-offset:2px}
+.ltr{direction:ltr;unicode-bidi:isolate;display:inline-block}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#map{position:fixed;inset:0;z-index:0;direction:ltr;background:#18281f;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+#map.grid-bg{background-color:#e9e6da;background-image:linear-gradient(#cfcab8 1px,transparent 1px),linear-gradient(90deg,#cfcab8 1px,transparent 1px);background-size:32px 32px}
+.leaflet-bottom{bottom:var(--bottom)}
+.leaflet-image-layer.s2px{image-rendering:pixelated}
+.leaflet-control-attribution{font:11px/1.4 system-ui,sans-serif;background:rgba(10,30,22,.72)!important;color:#cfd8cc}
+.leaflet-control-attribution a{color:var(--gold2)}
+.pin{width:30px;height:40px;filter:drop-shadow(0 2px 2px rgba(0,0,0,.45))}
+.me-dot{width:18px;height:18px;border-radius:50%;background:#3d8bff;border:3px solid #fff;box-shadow:0 0 0 6px rgba(61,139,255,.25)}
+.vx{width:12px;height:12px;border-radius:50%;background:var(--gold2);border:2px solid #3a2a08}
+.tip{background:rgba(10,30,22,.92);color:var(--ink);border:1px solid var(--line);font:13px/1.3 'IBM Plex Sans Arabic',sans-serif;border-radius:8px;box-shadow:none}
+.tip::before{display:none}
+</style>
+<div id="map" aria-label="الخريطة"></div>
+
+<style>
+header{position:fixed;top:0;inset-inline:0;z-index:20;padding:calc(var(--st) + 8px) 10px 10px;background:linear-gradient(180deg,rgba(9,28,20,.96) 70%,rgba(9,28,20,.82));border-bottom:1px solid var(--line)}
+.row1{display:flex;align-items:center;gap:10px}
+.brand{display:flex;align-items:center;gap:8px;flex:none}
+.brand img{width:34px;height:34px;border-radius:9px}
+.brand b{font-size:16px;font-weight:700;color:var(--gold2);white-space:nowrap}
+#gps{margin-inline-start:auto;font-size:12.5px;color:var(--muted);text-align:end;line-height:1.35;padding:4px 8px;border-radius:10px;background:rgba(255,255,255,.05);min-height:36px}
+#gps strong{color:var(--ink);font-weight:500;font-variant-numeric:tabular-nums}
+#gps .ok{color:var(--leaf)}
+.search{display:flex;gap:8px;margin-top:8px;position:relative}
+.search input{flex:1;height:44px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.07);padding:0 14px;font-size:16px}
+.search input::placeholder{color:#8fa08f}
+.btn{height:44px;padding:0 16px;border-radius:12px;background:var(--gold);color:#1d1606;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn.ghost{background:rgba(255,255,255,.08);color:var(--ink);font-weight:500}
+.btn.danger{background:rgba(232,112,95,.16);color:var(--danger)}
+.btn.sm{height:38px;padding:0 12px;font-size:14px}
+#results{position:absolute;top:50px;inset-inline:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;max-height:50vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+#results button{display:block;width:100%;text-align:start;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06);font-size:14px}
+#results button small{display:block;color:var(--muted);font-size:12.5px}
+#targetBar{position:fixed;top:var(--top);inset-inline-start:66px;inset-inline-end:10px;z-index:15;margin-top:8px;background:rgba(42,32,8,.94);border:1px solid var(--gold);border-radius:14px;padding:8px 12px;display:flex;align-items:center;gap:10px}
+#targetBar .t{flex:1;font-size:13.5px;line-height:1.4}
+#targetBar .t b{color:var(--gold2)}
+#targetBar .turn{font-weight:700;color:#fff}
+</style>
+<header id="top">
+  <div class="row1">
+    <div class="brand"><img src="icon-192.png" alt=""><b>المهندس نرسيس</b></div>
+    <button id="gps" aria-label="موقعي الحالي، اضغط للنسخ"><span>جارٍ انتظار GPS…</span></button>
+  </div>
+  <form class="search" id="searchForm" autocomplete="off">
+    <input id="q" type="search" enterkeyhint="search" placeholder="اسم مكان، أو إحداثيات، أو رابط خرائط Google" aria-label="بحث">
+    <button class="btn" type="submit">اذهب</button>
+    <div id="results" hidden></div>
+  </form>
+</header>
+<div id="targetBar" hidden></div>
+
+<style>
+.side{position:fixed;inset-inline-start:10px;top:calc(var(--top) + 10px);z-index:12;display:flex;flex-direction:column;gap:8px}
+.fab{width:46px;height:46px;border-radius:14px;background:var(--panel);border:1px solid var(--line);display:grid;place-items:center;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+.fab svg{width:22px;height:22px}
+.fab.on{background:var(--gold);color:#1d1606;border-color:var(--gold)}
+#baseMenu{position:fixed;inset-inline-start:64px;z-index:13;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px;display:grid;gap:4px}
+#baseMenu button{padding:9px 14px;border-radius:10px;text-align:start;white-space:nowrap}
+#baseMenu button.on{background:rgba(216,178,94,.2);color:var(--gold2)}
+#compass{position:fixed;left:12px;bottom:calc(var(--bottom) + 12px);z-index:12;width:92px;height:92px;border-radius:50%;background:var(--panel);border:1px solid var(--line);box-shadow:0 4px 14px rgba(0,0,0,.35)}
+#compass svg{position:absolute;inset:0;width:100%;height:100%}
+#rose,#tArrow{transform-origin:50% 50%;transition:transform .25s linear}
+#hdg{position:absolute;bottom:-22px;left:0;right:0;text-align:center;font-size:12px;color:var(--ink);text-shadow:0 1px 3px #000}
+</style>
+<div class="side">
+  <button class="fab" id="fabLocate" aria-label="موقعي"></button>
+  <button class="fab" id="fabBase" aria-label="نوع الخريطة"></button>
+  <button class="fab" id="fabCompass" aria-label="تشغيل البوصلة"></button>
+  <button class="fab" id="fabKmz" aria-label="إظهار أو إخفاء ملفات KMZ المستوردة" hidden></button>
+</div>
+<div id="baseMenu" hidden></div>
+<div id="compass" aria-label="البوصلة">
+  <svg viewBox="0 0 100 100" aria-hidden="true">
+    <g id="rose">
+      <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(216,178,94,.35)" stroke-width="1"/>
+      <path d="M50 10 L56 50 L50 46 L44 50Z" fill="#e8705f"/>
+      <path d="M50 90 L56 50 L50 54 L44 50Z" fill="#cfd8cc"/>
+      <text x="50" y="26" text-anchor="middle" font-size="11" fill="#fff" font-weight="700">ش</text>
+      <text x="50" y="84" text-anchor="middle" font-size="11" fill="#cfd8cc">ج</text>
+      <text x="80" y="54" text-anchor="middle" font-size="11" fill="#cfd8cc">ق</text>
+      <text x="20" y="54" text-anchor="middle" font-size="11" fill="#cfd8cc">غ</text>
+    </g>
+    <g id="tArrow" style="display:none"><path d="M50 2 L58 18 L50 14 L42 18Z" fill="#f2d68e" stroke="#3a2a08" stroke-width="1"/></g>
+  </svg>
+  <div id="hdg"></div>
+</div>
+
+<style>
+#panel{position:fixed;inset-inline:0;bottom:var(--navH);margin-bottom:var(--sb);z-index:14;background:var(--panel);border-top:1px solid var(--line);border-radius:18px 18px 0 0;padding:12px 14px 12px;max-height:50vh;overflow:auto;box-shadow:0 -10px 30px rgba(0,0,0,.35)}
+.ph{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.ph h2{margin:0;font-size:16px;flex:1}
+.x{width:38px;height:38px;border-radius:10px;background:rgba(255,255,255,.07);display:grid;place-items:center;flex:none}
+.x svg{width:18px;height:18px}
+.strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.strip button{min-height:48px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid transparent;display:grid;place-items:center;padding:4px 2px;line-height:1.15}
+.strip button b{font-size:17px}
+.strip button span{font-size:11.5px;color:var(--muted)}
+.strip button.on{border-color:var(--gold);background:rgba(216,178,94,.18)}
+.strip button.on span{color:var(--gold2)}
+.strip button:disabled{opacity:.35}
+.strip button.wait b{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.3}}
+.opac{display:flex;align-items:center;gap:10px;margin:12px 0 6px;font-size:13.5px;color:var(--muted)}
+.opac input{flex:1;accent-color:var(--gold)}
+.legend{font-size:14px;line-height:1.6;margin-top:6px}
+.legend p{margin:6px 0}
+.legend .k{display:flex;flex-wrap:wrap;gap:6px 12px;margin:8px 0}
+.legend .k i{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-inline-end:5px}
+.legend .note{color:var(--muted);font-size:13px}
+.s2head{margin:4px 0 2px;padding:8px 10px;border-radius:10px;background:rgba(216,178,94,.1);font-size:13.5px}
+.chips.dates{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
+.chips.dates .chip{flex:none;font-size:13px;padding:6px 10px}
+.bar{height:12px;border-radius:6px;margin:8px 0 2px}
+.barl{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.big{font-size:28px;font-weight:700;color:var(--gold2);font-variant-numeric:tabular-nums;line-height:1.2}
+.subv{color:var(--muted);font-size:14px}
+.seg{display:inline-flex;background:rgba(255,255,255,.07);border-radius:12px;padding:3px}
+.seg button{padding:7px 14px;border-radius:9px;font-size:14px}
+.seg button.on{background:var(--gold);color:#1d1606;font-weight:700}
+.prog{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px;margin:8px 0}
+.spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.2);border-top-color:var(--gold);animation:rot 1s linear infinite;flex:none}
+@keyframes rot{to{transform:rotate(360deg)}}
+</style>
+<section id="panel" hidden aria-live="polite"></section>
+
+<style>
+nav{position:fixed;bottom:0;inset-inline:0;z-index:16;height:calc(var(--navH) + var(--sb));padding-bottom:var(--sb);background:rgba(8,26,19,.98);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+nav button{display:grid;place-items:center;align-content:center;gap:2px;font-size:12px;color:var(--muted)}
+nav button svg{width:24px;height:24px}
+nav button.on{color:var(--gold2)}
+</style>
+<nav id="tools" aria-label="الأدوات"></nav>
+
+<style>
+#back{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.45)}
+#sheet{position:fixed;inset-inline:0;bottom:0;z-index:41;background:#0d2a1f;border-top:1px solid var(--line);border-radius:20px 20px 0 0;padding:14px 16px calc(16px + var(--sb));max-height:86vh;overflow:auto;box-shadow:0 -12px 40px rgba(0,0,0,.5)}
+#sheet h3{margin:0 0 4px;font-size:18px}
+#sheet .muted{color:var(--muted);font-size:13.5px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+.list{display:grid;gap:6px;margin-top:10px}
+.item{display:flex;align-items:center;gap:10px;width:100%;padding:11px 12px;border-radius:12px;background:rgba(255,255,255,.05);text-align:start}
+.item .dot{width:14px;height:14px;border-radius:50%;flex:none}
+.item .nm{flex:1}
+.item .nm small{display:block;color:var(--muted);font-size:12.5px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.chip{padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.07);border:1px solid transparent;line-height:1.2;text-align:center}
+.chip small{display:block;color:var(--muted);font-size:11.5px}
+.chip.on{border-color:var(--gold);background:rgba(216,178,94,.18)}
+label.f{display:block;margin-top:10px;font-size:13.5px;color:var(--muted)}
+label.f input,label.f textarea{display:block;width:100%;margin-top:4px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.07);padding:10px 12px;font-size:16px}
+.steps{margin:10px 0;padding-inline-start:22px}
+.steps li{margin:6px 0}
+.honest{margin-top:12px;padding:12px 14px;border-radius:14px;background:rgba(216,178,94,.1);border:1px solid var(--line);font-size:14px}
+.honest b{color:var(--gold2)}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--bottom) + 16px);z-index:60;background:#f4f0e4;color:#13241b;padding:10px 16px;border-radius:12px;font-size:14px;max-width:calc(100vw - 32px);box-shadow:0 6px 20px rgba(0,0,0,.4);text-align:center}
+#crosshair{position:fixed;left:50%;top:50%;width:36px;height:36px;margin:-18px 0 0 -18px;z-index:11;pointer-events:none}
+#fatal{position:fixed;inset:0;z-index:99;display:grid;place-items:center;padding:24px;text-align:center;background:var(--deep)}
+</style>
+<div id="back" hidden></div>
+<div id="sheet" role="dialog" aria-modal="true" hidden></div>
+<div id="toast" role="status" hidden></div>
+<svg id="crosshair" viewBox="0 0 36 36" hidden aria-hidden="true"><path d="M18 2v12M18 22v12M2 18h12M22 18h12" stroke="#f2d68e" stroke-width="2.5" stroke-linecap="round"/><circle cx="18" cy="18" r="3" fill="#f2d68e"/></svg>
+<input type="file" id="fileIn" accept=".kmz,.kml,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml" hidden>
+<div id="fatal" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
