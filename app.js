@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '1.6';
+  const VERSION = '1.7';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -580,7 +580,7 @@
   function openPlaces() {
     const arr = places.map(p => ({ p, d: S.me ? NC.distance(S.me, p) : null }))
       .sort((a, b) => (a.d != null && b.d != null) ? a.d - b.d : (b.p.t || 0) - (a.p.t || 0));
-    openSheet(sheetHead('مواقعي المحفوظة <span class="muted">(' + places.length + ')</span>') +
+    openSheet(sheetHead('مواقعي وحقولي') + fieldsSection() + '<h3 class="sh">الدبابيس <span class="muted">(' + places.length + ')</span></h3>' +
       (places.length
         ? '<div class="list">' + arr.map(({ p, d }) => '<button class="item" data-act="go" data-id="' + esc(p.id) + '"><span class="dot" style="background:' + (PIN_COLORS[p.color] || PIN_COLORS.green) + '"></span><span class="nm">' + esc(p.name) + '<small>' +
           (d != null ? 'يبعد ' + NC.fmtDistance(d) + ' باتجاه ' + NC.cardinalTo(NC.bearing(S.me, p)) : '<span class="ltr">' + llText(p, 5) + '</span>') + '</small></span></button>').join('') +
@@ -593,7 +593,8 @@
           map.setView([p.lat, p.lng], Math.max(map.getZoom(), 17));
           openPlace(p.id);
         },
-        exp: exportPlaces
+        exp: exportPlaces,
+        ...fieldActs
       });
   }
 
@@ -1201,7 +1202,7 @@
   // المقارنة بالفرق والسلسلة الزمنية تحتاجان قيمة رقمية: تركيب الألوان يُستبدل بـ NDVI
   const stScalar = st => { const v = stView(st); return v.type === 'rgb' ? viewById('ndvi') : v; };
 
-  function runStudio(center, side) {
+  function runStudio(center, side, opts) {
     const id = runId, box = NC.squareBox(center, side, 17), b0 = box.bounds, rb = [[b0.s, b0.w], [b0.n, b0.e]];
     A = { id, mode: 'studio', center: { lat: center.lat, lng: center.lng }, side, layers: {}, status: { scenes: 'wait' }, err: {}, cur: 0,
       opacity: store.get('opacity', 0.85), imgBounds: rb, stBox: box, stGrids: new Map(),
@@ -1209,7 +1210,9 @@
         formula: store.get('stFormula', ''), auto: !!store.get('stAuto', false), cmp: null, cmpMode: 'swipe', swipe: 50, tsCount: store.get('stTsN', 12), ts: null,
         k: 5, clsMode: 'kmeans', zMethod: 'q', zk: 5, busy: '', msg: '' } };
     stView(A.st);
+    if (opts && opts.field) { const f = opts.field; A.st.field = { pts: f.pts.map(p => ({ lat: p.lat, lng: p.lng })), area: f.area, id: f.id, name: f.name }; A.st.fmask = new Map(); }
     A.frame = L.rectangle(rb, { color: '#f2d68e', weight: 2, fill: false, interactive: false }).addTo(map);
+    if (A.st.field) stFieldShapes();
     A.inner = L.rectangle(rb, { color: '#ffffff', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
     panelMode = 'analysis';
     renderAnalysisPanel();
@@ -1420,6 +1423,11 @@
     renderAnalysisPanel();
     const boxA = NC.squareBox(an.center, st.ts.areaSide, 17), boxC = NC.squareBox(an.center, 30, 17), counter = { bytes: 0 };
     const boxF = st.field ? NC.fieldBox(st.field.pts, 17) : null, NF = boxF ? Math.max(16, Math.min(128, Math.round(boxF.side / 10))) : 0, fmF = boxF ? stFMask(boxF, NF) : null;
+    if (picks.length) {
+      const wc = boxF ? { lat: (boxF.bounds.n + boxF.bounds.s) / 2, lng: (boxF.bounds.e + boxF.bounds.w) / 2 } : an.center;
+      fetchWeather(wc, new Date(Date.parse(picks[0].dt) - 20 * 864e5).toISOString().slice(0, 10), picks[picks.length - 1].date)
+        .then(w => { if (alive() && st.ts) { st.ts.wx = w; renderAnalysisPanel(); } }).catch(() => { if (st.ts) st.ts.wxErr = true; });
+    }
     for (const sc of picks) {
       let p;
       if (boxF) {
@@ -1465,10 +1473,20 @@
     if (hi - lo < 0.05) { lo -= 0.025; hi += 0.025; }
     const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
     const X = d => l + (Date.parse(d) - ta) / (tb - ta) * (W - l - r), Y = v => t + (hi - v) / (hi - lo) * (H - t - b);
+    let rainSvg = '';
+    if (ts.wx) {
+      // أمطار أسبوعية كأعمدة زرقاء في أسفل الرسم (محور مستقل)
+      const weeks = [];
+      ts.wx.time.forEach((d, i) => { const tt = Date.parse(d); if (tt < ta - 864e5 || tt > tb + 864e5) return; const k = Math.floor((tt - ta) / (7 * 864e5)); weeks[k] = (weeks[k] || 0) + ts.wx.rain[i]; });
+      const mxr = Math.max(1, ...weeks.filter(Number.isFinite)), bw = Math.max(1.5, 7 * 864e5 / (tb - ta) * (W - l - r) - 1);
+      weeks.forEach((v, k) => { if (!v) return; const hgt = v / mxr * (H - t - b) * 0.35, xx = X(new Date(ta + k * 7 * 864e5).toISOString()), ww = Math.min(bw, W - r - xx); if (ww <= 0) return; rainSvg += '<rect class="rain" x="' + xx.toFixed(1) + '" y="' + (H - b - hgt).toFixed(1) + '" width="' + ww.toFixed(1) + '" height="' + hgt.toFixed(1) + '" fill="rgba(90,165,255,.45)" pointer-events="none"/>'; });
+      rainSvg += '<text x="' + (W - r) + '" y="' + (t + 8) + '" text-anchor="end" font-size="9" fill="#7fb6ff" pointer-events="none">أمطار أسبوعية حتى ' + Math.round(mxr) + ' مم</text>';
+    }
     const good = p => p.clear >= 0.5;
     const line = key => pts.filter(p => good(p) && Number.isFinite(p[key])).map(p => X(p.dt).toFixed(1) + ',' + Y(p[key]).toFixed(1)).join(' ');
-    let s = '<svg class="tschart" viewBox="0 0 ' + W + ' ' + H + '" dir="ltr" role="img" aria-label="رسم السلسلة الزمنية">';
+    let s = '<svg class="tschart" viewBox="0 0 ' + W + ' ' + H + '" dir="ltr" style="direction:ltr" role="img" aria-label="رسم السلسلة الزمنية">';
     for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * i / 3, y = Y(v); s += '<line x1="' + l + '" x2="' + (W - r) + '" y1="' + y + '" y2="' + y + '" stroke="rgba(255,255,255,.1)" pointer-events="none"/><text x="' + (l - 4) + '" y="' + (y + 4) + '" text-anchor="end" font-size="10" fill="#9fb0a5" pointer-events="none">' + fmtV(v) + '</text>'; }
+    s += rainSvg;
     const d0 = ts.pts[0].dt, d1 = ts.pts[ts.pts.length - 1].dt;
     s += '<text x="' + l + '" y="' + (H - 8) + '" font-size="10" fill="#9fb0a5" pointer-events="none">' + fmtDate(d0, true) + '</text><text x="' + (W - r) + '" y="' + (H - 8) + '" text-anchor="end" font-size="10" fill="#9fb0a5" pointer-events="none">' + fmtDate(d1, true) + '</text>';
     if (ts.field) {
@@ -1490,7 +1508,7 @@
     const mx = g.reduce((a, p) => p.mean > a.mean ? p : a), mn = g.reduce((a, p) => p.mean < a.mean ? p : a), last = g[g.length - 1];
     const cloudy = ts.pts.length - g.length;
     return '<p>أعلى قيمة <b>' + fmtV(mx.mean) + '</b> في ' + fmtDate(mx.dt, true) + ' · أدنى قيمة <b>' + fmtV(mn.mean) + '</b> في ' + fmtDate(mn.dt, true) + ' · آخر قيمة <b>' + fmtV(last.mean) + '</b></p>' +
-      '<p class="note">' + (ts.field ? 'الخط الذهبي متوسط الحقل، والشريط الفاتح حوله يمتد من أدنى 10% إلى أعلى 10% من قيمه: كلما ضاق كان الحقل متجانساً.' : 'الخط الذهبي متوسط ' + (ts.areaSide >= 1000 ? 'مساحة 1 × 1 كم في وسط المربع' : 'المربع') + '، والمتقطع النقطة المركزية (30 م).') + (cloudy ? ' النقاط المجوّفة (' + cloudy + ') صور غطت الغيوم نصف المساحة أو أكثر، فلم تدخل في الخط.' : '') + ' اضغط أي نقطة لعرض صورتها. نُزّل ' + mb(ts.bytes) + '.</p>';
+      '<p class="note">' + (ts.field ? 'الخط الذهبي متوسط الحقل، والشريط الفاتح حوله يمتد من أدنى 10% إلى أعلى 10% من قيمه: كلما ضاق كان الحقل متجانساً.' : 'الخط الذهبي متوسط ' + (ts.areaSide >= 1000 ? 'مساحة 1 × 1 كم في وسط المربع' : 'المربع') + '، والمتقطع النقطة المركزية (30 م).') + (cloudy ? ' النقاط المجوّفة (' + cloudy + ') صور غطت الغيوم نصف المساحة أو أكثر، فلم تدخل في الخط.' : '') + ' اضغط أي نقطة لعرض صورتها. نُزّل ' + mb(ts.bytes) + '.</p>' + (ts.wx ? (() => { const a = Date.parse(ts.pts[0].dt) - 864e5, z = Date.parse(ts.pts[ts.pts.length - 1].dt) + 864e5; let rain = 0, tsum = 0, tn = 0; ts.wx.time.forEach((d, i) => { const tt = Date.parse(d); if (tt < a || tt > z) return; rain += ts.wx.rain[i]; if (Number.isFinite(ts.wx.temp[i])) { tsum += ts.wx.temp[i]; tn++; } }); return '<p class="note"><b>الطقس في الفترة:</b> مجموع الأمطار ' + Math.round(rain) + ' مم · متوسط الحرارة ' + (tn ? (tsum / tn).toFixed(1) : '—') + '°م (الأعمدة الزرقاء أمطار كل أسبوع). المصدر: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0)، وهو تقدير للمنطقة لا قياس في أرضك.</p>'; })() : ts.wxErr ? '<p class="note">تعذّر تحميل بيانات الطقس لهذه الفترة.</p>' : '');
   }
 
   async function stClassify() {
@@ -1759,6 +1777,259 @@
     draw();
   }
 
+  /* ---------- حقولي: حدود محفوظة، ومتابعة الصور الجديدة لها عند فتح التطبيق ---------- */
+  let fields = store.get('fields', []);
+  function saveFields() { store.set('fields', fields); markFieldsBadge(); }
+  function addField(name, pts, seen) {
+    const P = pts.map(p => ({ lat: +(+p.lat).toFixed(7), lng: +(+p.lng).toFixed(7) }));
+    const dup = fields.find(f => f.pts.length === P.length && Math.abs(f.pts[0].lat - P[0].lat) < 1e-6 && Math.abs(f.pts[0].lng - P[0].lng) < 1e-6);
+    if (dup) return dup;
+    const f = { id: 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: String(name || 'حقل').slice(0, 60), pts: P, area: NC.polygonArea(P), t: Date.now() };
+    if (seen) f.seen = seen;
+    fields.unshift(f); saveFields();
+    return f;
+  }
+  function markFieldsBadge() { const b = $('#tools [data-nav=places]'); if (b) b.classList.toggle('badge', fields.some(f => f.fresh)); }
+  const fieldCenter = f => { const b = NC.fieldBox(f.pts, 17).bounds; return { lat: (b.n + b.s) / 2, lng: (b.e + b.w) / 2 }; };
+  function openFieldInStudio(f) {
+    closeSheet();
+    const side = NC.fieldBox(f.pts, 17).side, size = (STUDIO_SIZES.find(z => z.s >= side * 1.25) || STUDIO_SIZES[STUDIO_SIZES.length - 1]).s;
+    if (M.on) { M.on = false; M.pts = []; measureLayer.clearLayers(); setNav(null); }
+    if (f.fresh) { f.fresh = false; if (f.newest && (!f.seen || f.newest > f.seen)) f.seen = f.newest; saveFields(); }
+    pick = null; clearAnalysis(); panelMin = false;
+    runStudio(fieldCenter(f), size, { field: f });
+  }
+  function fieldLine(f) {
+    const L1 = f.last, ch = L1 && f.prev ? L1.ndvi - f.prev.ndvi : null;
+    return (L1 ? 'NDVI <b>' + fmtV(L1.ndvi) + '</b> في ' + fmtDate(L1.date, true) + (ch != null ? ' · <span class="' + (ch < -0.05 ? 'neg' : ch > 0.05 ? 'pos' : '') + '">' + (ch >= 0 ? '+' : '−') + fmtV(Math.abs(ch)) + '</span> عن ' + fmtDate(f.prev.date, true) : '') : 'لم يُحسب NDVI بعد') +
+      (f.fresh ? ' · <b class="pos">صورة جديدة ' + fmtDate(f.newest, true) + '</b>' : '');
+  }
+  function fieldsSection() {
+    return '<h3 class="sh">حقولي <span class="muted">(' + fields.length + ')</span></h3>' + (fields.length
+      ? fields.map(f => '<div class="fcard"><div><b>' + esc(f.name) + '</b> <span class="muted">' + fieldArea(f.area) + '</span></div><div class="muted" id="fl-' + f.id + '">' + fieldLine(f) + '</div>' +
+        '<div class="chips"><button class="chip on" data-act="fOpen" data-id="' + f.id + '">افتح في الاستوديو</button><button class="chip" data-act="fUpd" data-id="' + f.id + '">حدّث NDVI</button><button class="chip" data-act="fDel" data-id="' + f.id + '">حذف</button></div></div>').join('') +
+        '<div class="chips"><button class="chip" data-act="fCheck">تحقّق من الصور الجديدة</button>' + ('Notification' in window && Notification.permission === 'default' ? '<button class="chip" data-act="fNotify">فعّل الإشعارات</button>' : '') + '<button class="chip" data-act="fImport">استورد حدوداً من KML/KMZ</button></div>' +
+        '<p class="note">يتحقق التطبيق من الصور الجديدة الصافية لحقولك كلما فتحته (مرة كل 12 ساعة)، لأنه يعمل بلا خادم. «حدّث NDVI» يقرأ أحدث صورة صافية للحقل (نحو 3 ميغابايت).</p>'
+      : '<p class="muted">لا توجد حقول بعد. في استوديو الأقمار ارسم حقلاً ثم اضغط «احفظ في حقولي»، أو استورد حدوداً من ملف KML/KMZ.</p><div class="chips"><button class="chip" data-act="fImport">استورد حدوداً من KML/KMZ</button></div>');
+  }
+  const fieldActs = {
+    fOpen: b => { const f = fields.find(x => x.id === b.dataset.id); if (f) openFieldInStudio(f); },
+    fUpd: b => { const f = fields.find(x => x.id === b.dataset.id); if (f) updateField(f); },
+    fDel: b => { const f = fields.find(x => x.id === b.dataset.id); if (f && confirmDel(b, f)) { fields = fields.filter(x => x !== f); saveFields(); openPlaces(); } },
+    fCheck: () => checkFields(true),
+    fNotify: () => { Notification.requestPermission().then(() => openPlaces()); },
+    fImport: () => { closeSheet(); $('#fileIn').click(); }
+  };
+  // حذف بضغطتين بدل نافذة تأكيد تحجب التطبيق
+  function confirmDel(b, f) {
+    if (b.dataset.sure) return true;
+    b.dataset.sure = '1'; b.textContent = 'اضغط مرة أخرى للحذف';
+    setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = 'حذف'; } }, 3000);
+    return false;
+  }
+  function stacDateUrl(bounds, fromIso, cloud, limit) {
+    const bbox = [bounds.w, bounds.s, bounds.e, bounds.n].map(v => v.toFixed(6)).join(',');
+    return STAC + '?collections=' + S2_COLLS[0] + '&bbox=' + bbox + '&datetime=' + encodeURIComponent(fromIso + '/' + new Date().toISOString().slice(0, 19) + 'Z') + '&limit=' + limit +
+      '&sortby=-properties.datetime&query=' + encodeURIComponent(JSON.stringify({ 'eo:cloud_cover': { lte: cloud } }));
+  }
+  async function stacFeats(url) {
+    let r = await fetchRetry(url, 2);
+    if (!r.ok) r = await fetchRetry(url.replace(/&sortby=[^&]*/, '').replace(/&query=[^&]*/, ''), 2);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return ((await r.json()).features || []).filter(x => x.properties && x.properties.datetime && x.assets && x.assets.red && x.assets.scl)
+      .sort((a, b) => b.properties.datetime.localeCompare(a.properties.datetime));
+  }
+  async function checkFields(manual) {
+    if (!fields.length) { if (manual) toast('لا توجد حقول محفوظة'); return; }
+    if (!manual && Date.now() - store.get('fieldsChecked', 0) < 12 * 3600e3) return markFieldsBadge();
+    if (!navigator.onLine) return;
+    store.set('fieldsChecked', Date.now());
+    if (manual) toast('جارٍ التحقق من الصور الجديدة…');
+    const fresh = [];
+    for (const f of fields.slice(0, 10)) {
+      const c = fieldCenter(f), since = f.seen ? f.seen + 'T23:59:59Z' : new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10) + 'T00:00:00Z';
+      try {
+        const feats = (await stacFeats(stacDateUrl(NC.fieldBox(f.pts, 17).bounds, since, 40, 20))).filter(x => (x.properties['eo:cloud_cover'] ?? 0) <= 40 && NC.pointInGeom(x.geometry, c.lng, c.lat));
+        if (feats.length) { const d = feats[0].properties.datetime.slice(0, 10); if (!f.seen || d > f.seen) { f.fresh = true; f.newest = d; fresh.push(f); } }
+      } catch (e) { /* يُعاد التحقق لاحقاً */ }
+    }
+    saveFields();
+    if (fresh.length) {
+      const msg = fresh.length === 1 ? 'صورة جديدة صافية لحقل «' + fresh[0].name + '» بتاريخ ' + fmtDate(fresh[0].newest, true) : 'صور جديدة صافية لـ' + fresh.length + ' من حقولك';
+      toast(msg, 5000);
+      if ('Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker && navigator.serviceWorker.controller)
+        navigator.serviceWorker.ready.then(reg => reg.showNotification('المهندس نرسيس', { body: msg, icon: 'icon-192.png', tag: 'fields' })).catch(() => {});
+    } else if (manual) toast('لا صور جديدة صافية لحقولك منذ آخر تحديث');
+    if (sheet && !sheet.hidden && sheet.querySelector('.fcard')) openPlaces();
+  }
+  /** يحسب NDVI داخل الحقل من أحدث صورة صافية فوقه (يجرب حتى 5 تواريخ) */
+  async function updateField(f) {
+    const el = () => document.getElementById('fl-' + f.id), say = t => { const e = el(); if (e) e.innerHTML = t; };
+    say('<span class="spin" style="display:inline-block;vertical-align:-4px"></span> جارٍ البحث عن أحدث صورة صافية…');
+    try {
+      const box = NC.fieldBox(f.pts, 17), N = Math.max(16, Math.min(128, Math.round(box.side / 10))), fm = NC.polyMask(box, N, f.pts), c = fieldCenter(f);
+      const feats = (await stacFeats(stacDateUrl(box.bounds, new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10) + 'T00:00:00Z', 60, 40))).filter(x => NC.pointInGeom(x.geometry, c.lng, c.lat));
+      const seenDates = new Set(), an = { stGrids: new Map(), st: {} }, counter = { bytes: 0 }, F = NC.compileFormula('(B8-B4)/(B8+B4)');
+      let res = null;
+      for (const x of feats) {
+        const d = x.properties.datetime.slice(0, 10);
+        if (seenDates.has(d)) continue;
+        seenDates.add(d);
+        if (seenDates.size > 5) break;
+        const info = itemInfo(x);
+        if (!info.utm) continue;
+        say('<span class="spin" style="display:inline-block;vertical-align:-4px"></span> أقرأ صورة ' + fmtDate(d, true) + '…');
+        const R = await stBands(an, { info, more: [] }, ['B4', 'B8'], box, N, counter, true);
+        const v = onlyInside(NC.evalFormula(F, R.V, R.mask), fm), s1 = NC.summarize(v), inside = fm.reduce((a, b) => a + b, 0);
+        if (s1.n && s1.n / inside >= 0.6) { res = { date: d, ndvi: s1.mean }; break; }
+      }
+      if (!res) { say('لم أجد صورة صافية فوق الحقل في الأشهر الأربعة الأخيرة.'); return; }
+      if (!f.last || f.last.date !== res.date) f.prev = f.last || null;
+      const newest = feats[0].properties.datetime.slice(0, 10);
+      f.last = res; f.seen = [f.seen || '', res.date, newest].sort().pop(); f.fresh = false;
+      saveFields();
+      say(fieldLine(f) + (counter.bytes > 2048 ? ' · نُزّل ' + mb(counter.bytes) : ''));
+    } catch (e) { say(esc(stErr(e))); }
+  }
+  function openSaveField() {
+    const st = A && A.st;
+    if (!st || !st.field) return;
+    openSheet(sheetHead('احفظ الحقل في «حقولي»') + '<p class="muted">المساحة ' + fieldArea(st.field.area) + '</p>' +
+      '<input id="fname" class="fx" dir="rtl" maxlength="60" placeholder="اسم الحقل، مثلاً: أرض الزيتون الشرقية" aria-label="اسم الحقل">' +
+      '<button class="btn" style="width:100%;margin-top:10px" data-act="fs">احفظ</button>', {
+      fs: () => {
+        const name = sheet.querySelector('#fname').value.trim() || 'حقل ' + (fields.length + 1);
+        // «جديدة» تعني بعد أحدث صورة رآها المستخدم في الاستوديو عند الحفظ
+        const f = addField(name, st.field.pts, st.scenes.map(q => q.date).sort().pop());
+        st.field.id = f.id; st.field.name = f.name;
+        closeSheet(); renderAnalysisPanel(); toast('حُفظ الحقل في «حقولي»');
+      }
+    });
+    setTimeout(() => { const i = sheet.querySelector('#fname'); if (i) i.focus(); }, 50);
+  }
+
+  /* ---------- الطقس للسلسلة الزمنية: أمطار وحرارة يومية من Open-Meteo (مجاني، CC BY 4.0) ---------- */
+  async function fetchWeather(c, d0, d1) {
+    const end = new Date(Math.min(Date.parse(d1), Date.now() - 2 * 864e5)).toISOString().slice(0, 10);
+    const url = 'https://archive-api.open-meteo.com/v1/archive?latitude=' + c.lat.toFixed(4) + '&longitude=' + c.lng.toFixed(4) + '&start_date=' + d0 + '&end_date=' + end + '&daily=precipitation_sum,temperature_2m_mean&timezone=auto';
+    let r = await fetchRetry(url, 2, 20000);
+    if (r.status === 400) {
+      // إن تجاوز تاريخ النهاية آخر يوم متاح في الأرشيف، نعيد الطلب حتى ذلك اليوم
+      const m = /(\d{4}-\d{2}-\d{2})\D*$/.exec(((await r.json().catch(() => ({}))).reason) || '');
+      if (m && m[1] < end && m[1] > d0) r = await fetchRetry(url.replace('end_date=' + end, 'end_date=' + m[1]), 2, 20000);
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const js = await r.json(), d = js.daily || {};
+    if (!d.time || !d.time.length) throw new Error('بلا بيانات');
+    return { time: d.time, rain: d.precipitation_sum.map(v => v || 0), temp: d.temperature_2m_mean };
+  }
+  const rainBefore = (wx, date, days) => { if (!wx) return NaN; let s = 0; const t1 = Date.parse(date), t0 = t1 - days * 864e5; wx.time.forEach((t, i) => { const tt = Date.parse(t); if (tt > t0 && tt <= t1) s += wx.rain[i]; }); return s; };
+
+  /* ---------- تقرير صورة واحدة للمشاركة: الخريطة والطبقة والإحصاءات والسلسلة ---------- */
+  async function stReport() {
+    const an = A, st = an && an.st, sc = st && st.scenes[st.sel], top = stCurrentCanvas();
+    if (!top || !sc) return;
+    toast('جارٍ تجهيز التقرير…');
+    try { await document.fonts.ready; } catch (e) { /* خط النظام */ }
+    // نرسم على لوحة طويلة ثم نقصّها على المحتوى الفعلي
+    const W = 1080, cv = document.createElement('canvas');
+    cv.width = W; cv.height = 2600;
+    const x = cv.getContext('2d'), M0 = 48;
+    x.fillStyle = '#0f1c15'; x.fillRect(0, 0, W, cv.height);
+    const font = (s, b) => { x.font = (b ? 'bold ' : '') + s + 'px "IBM Plex Sans Arabic", system-ui, sans-serif'; };
+    const rtl = (t, y, s, col, b, right) => { x.direction = 'rtl'; x.textAlign = 'right'; font(s, b); x.fillStyle = col || '#f4f0e4'; x.fillText(t, right || W - M0, y); return x.measureText(t).width; };
+    const ltr = (t, y, s, col) => { x.direction = 'ltr'; x.textAlign = 'left'; font(s); x.fillStyle = col || '#9fb0a5'; x.fillText(t, M0, y); return x.measureText(t).width; };
+    const wOf = (t, s, b) => { font(s, b); return x.measureText(t).width; };
+    let y = 76;
+    rtl('المهندس نرسيس · استوديو الأقمار', y, 40, '#f2d68e', true);
+    let view = stView(st).name + ' (' + stView(st).abbr + ')';
+    if (st.tool === 'cmp' && st.cmpRes) view = st.cmpRes.mode === 'diff' ? 'تغيّر ' + st.cmpRes.v.abbr + ' من ' + fmtDate(st.cmpRes.older.dt, true) + ' إلى ' + fmtDate(st.cmpRes.newer.dt, true) : 'مقارنة ' + st.cmpRes.v.name;
+    if (st.tool === 'cls' && st.cls && st.cls.sc === sc) view = st.cls.mode === 'zones' ? 'مناطق ' + st.cls.v.abbr : 'تصنيف طيفي ' + st.cls.k + ' فئات';
+    y += 52; rtl(view, y, 30, '#ffffff', true);
+    y += 44; rtl('صورة Sentinel-2 بتاريخ ' + fmtDate(sc.dt) + ' · مربع ' + sideLabel(an.side), y, 24, '#cfe3d6');
+    // سطر الحقل (يمين) والإحداثيات وتاريخ التقرير (يسار)، وكلٌّ في سطر مستقل إن لم يتسعا معاً
+    const meta = llText(an.center, 5) + '  ·  ' + new Date().toISOString().slice(0, 10);
+    const fl = st.field ? (st.field.name ? '«' + st.field.name + '» · ' : 'الحقل · ') + fieldArea(st.field.area) : '';
+    y += 38;
+    if (fl && wOf(fl, 24) + wOf(meta, 21) + 40 > W - 2 * M0) { rtl(fl, y, 24, '#7fe0ff'); y += 34; ltr(meta, y, 21); }
+    else { if (fl) rtl(fl, y, 24, '#7fe0ff'); ltr(meta, y, 21); }
+    // الخريطة: صورة الأساس من Esri ثم الطبقة ثم حدود الحقل
+    const S = W - 2 * M0, mx = M0, my = y + 26;
+    x.fillStyle = '#1a2a21'; x.fillRect(mx, my, S, S);
+    try {
+      const im = await loadImagery(an.center, an.side), c2 = document.createElement('canvas');
+      c2.width = im.img.w; c2.height = im.img.h;
+      c2.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(im.img.data), im.img.w, im.img.h), 0, 0);
+      x.drawImage(c2, mx, my, S, S);
+    } catch (e) { /* بلا صورة أساس */ }
+    x.globalAlpha = Math.max(0.6, an.opacity); x.imageSmoothingEnabled = false;
+    x.drawImage(top, mx, my, S, S);
+    x.globalAlpha = 1;
+    if (st.field) {
+      const b = an.stBox, P = st.field.pts.map(p => NC.project(p.lat, p.lng, b.z));
+      x.beginPath();
+      P.forEach((p, i) => { const px = mx + (p.x - b.x0) / (b.x1 - b.x0) * S, py = my + (p.y - b.y0) / (b.y1 - b.y0) * S; if (i) x.lineTo(px, py); else x.moveTo(px, py); });
+      x.closePath(); x.lineWidth = 5; x.strokeStyle = '#7fe0ff'; x.stroke();
+    }
+    x.strokeStyle = '#f2d68e'; x.lineWidth = 3; x.strokeRect(mx, my, S, S);
+    // سهم الشمال ومقياس الرسم
+    x.fillStyle = 'rgba(15,28,21,.78)'; x.fillRect(mx + 14, my + 14, 64, 84);
+    x.fillStyle = '#f4f0e4'; x.beginPath(); x.moveTo(mx + 46, my + 26); x.lineTo(mx + 60, my + 62); x.lineTo(mx + 46, my + 54); x.lineTo(mx + 32, my + 62); x.closePath(); x.fill();
+    x.direction = 'ltr'; x.textAlign = 'center'; font(22, true); x.fillText('N', mx + 46, my + 88);
+    const nice = [10, 20, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000, 25000], mpp = an.side / S, barM = nice.filter(v => v / mpp <= S * 0.28).pop() || nice[0], barPx = barM / mpp;
+    x.fillStyle = 'rgba(15,28,21,.78)'; x.fillRect(mx + S - barPx - 40, my + S - 60, barPx + 26, 46);
+    x.fillStyle = '#f4f0e4'; x.fillRect(mx + S - barPx - 27, my + S - 26, barPx, 6);
+    font(19, true); x.fillText(barM >= 1000 ? barM / 1000 + ' كم' : barM + ' م', mx + S - barPx / 2 - 27, my + S - 34);
+    // المفتاح والإحصاءات
+    y = my + S + 50;
+    const L1 = st.layer && st.layer.sc === sc ? st.layer : null;
+    if (st.tool === 'cls' && st.cls && st.cls.sc === sc) {
+      st.cls.classes.filter(c => c.ha > 0).slice(0, 10).forEach(c => {
+        x.fillStyle = 'rgb(' + c.color.join(',') + ')'; x.fillRect(W - M0 - 26, y - 22, 26, 26);
+        rtl(c.label + ' — ' + pctS(c.share) + ' (' + areaText(c.ha * 1e4) + ')', y, 24, '#f4f0e4', false, W - M0 - 40);
+        y += 38;
+      });
+    } else if (L1 && L1.v.type === 'index') {
+      const rp = NC.RAMPS[L1.v.ramp] || NC.RAMP_RAINBOW, g = x.createLinearGradient(mx, 0, mx + S, 0);
+      for (let i = 0; i <= 10; i++) g.addColorStop(i / 10, 'rgb(' + rp(i / 10).join(',') + ')');
+      x.fillStyle = g; x.fillRect(mx, y - 30, S, 22);
+      x.direction = 'ltr'; x.textAlign = 'left'; font(20); x.fillStyle = '#cfe3d6'; x.fillText(fmtV(L1.stats.lo), mx, y + 18);
+      x.textAlign = 'right'; x.fillText(fmtV(L1.stats.hi), mx + S, y + 18);
+      y += 64;
+      const s1 = L1.field ? L1.field.stats : L1.stats;
+      if (s1.n) { rtl((L1.field ? 'داخل الحقل: ' : 'المربع: ') + 'المتوسط ' + fmtV(s1.mean) + ' · الوسيط ' + fmtV(s1.p50) + ' · الانحراف ' + fmtV(s1.sd), y, 26, '#f4f0e4', true); y += 44; }
+      const ar = L1.field ? L1.field.areas : L1.areas;
+      if (ar) ar.filter(a => a.count).slice(0, 7).forEach(a => { x.fillStyle = 'rgb(' + a.c.join(',') + ')'; x.fillRect(W - M0 - 22, y - 20, 22, 22); rtl(a.label + ' — ' + pctS(a.share), y, 22, '#e6eee8', false, W - M0 - 34); y += 34; });
+    } else if (L1) { rtl(L1.v.what, y, 24, '#e6eee8'); y += 40; }
+    if (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'diff') {
+      const s2 = st.cmpRes.field || st.cmpRes.stats;
+      rtl('انخفاض واضح ' + pct(s2.loss) + ' · ارتفاع واضح ' + pct(s2.gain) + (st.cmpRes.field ? ' (داخل الحقل)' : ''), y, 26, '#f4f0e4', true); y += 44;
+    }
+    // السلسلة الزمنية إن وُجدت، مع الأمطار
+    if (st.ts && st.ts.pts.length && !st.ts.running) {
+      const CH = Math.round(S * 160 / 320), svg = stChart(st.ts).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif" width="' + S + '" height="' + CH + '" ');
+      if (svg.startsWith('<svg')) try {
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
+        y += 16; rtl('السلسلة الزمنية: ' + st.ts.v.name + (st.ts.field ? ' داخل الحقل' : '') + ' · ' + st.ts.pts.length + ' تواريخ', y, 24, '#f2d68e', true);
+        x.drawImage(img, mx, y + 12, S, CH);
+        y += CH + 30;
+        if (st.ts.wx) {
+          const a0 = Date.parse(st.ts.pts[0].dt) - 864e5, z0 = Date.parse(st.ts.pts[st.ts.pts.length - 1].dt) + 864e5;
+          let rain = 0; st.ts.wx.time.forEach((d, i) => { const tt = Date.parse(d); if (tt >= a0 && tt <= z0) rain += st.ts.wx.rain[i]; });
+          rtl('الأعمدة الزرقاء أمطار أسبوعية · مجموع الأمطار في الفترة ' + Math.round(rain) + ' مم', y, 21, '#7fb6ff'); y += 34;
+        }
+      } catch (e) { /* يُكمل بلا رسم */ }
+    }
+    y += 26;
+    x.fillStyle = 'rgba(255,255,255,.12)'; x.fillRect(M0, y - 28, S, 1);
+    rtl('يحتوي بيانات Copernicus Sentinel معدّلة · صورة الأساس Esri' + (st.ts && st.ts.wx ? ' · الطقس Open-Meteo بترخيص CC BY 4.0' : ''), y, 19, '#8fa398');
+    const H = Math.min(cv.height, y + 30), out = document.createElement('canvas');
+    out.width = W; out.height = H;
+    out.getContext('2d').drawImage(cv, 0, 0);
+    out.toBlob(b => b && saveFile(b, 'narsis-report-' + stamp() + '.png'), 'image/png');
+  }
+
   function stSelect(i) {
     const st = A.st;
     if (!st.scenes[i]) return;
@@ -1907,7 +2178,8 @@
         '<p class="note" style="margin:0 0 6px">' + filtTxt + ' · نسبة الغيوم للمشهد كله، أما داخل مربعك فتظهر بعد فتح الصورة.</p>' +
         '<div class="seg tools">' + ST_TOOLS.map(([t, l]) => '<button data-act="stTool" data-t="' + t + '" class="' + (st.tool === t ? 'on' : '') + '" aria-pressed="' + (st.tool === t) + '">' + l + '</button>').join('') + '</div>' +
         (st.field
-          ? '<div class="fbar"><span><i class="sw" style="background:#7fe0ff"></i> الحقل: <b>' + fieldArea(st.field.area) + '</b></span><button class="chip" data-act="fDraw">تعديل</button><button class="chip" data-act="fClear">حذف</button></div>'
+          ? '<div class="fbar"><span><i class="sw" style="background:#7fe0ff"></i> ' + (st.field.name ? '«' + esc(st.field.name) + '»' : 'الحقل') + ': <b>' + fieldArea(st.field.area) + '</b></span>' +
+            (st.field.id ? '' : '<button class="chip on" data-act="fSave">احفظ في حقولي</button>') + '<button class="chip" data-act="fDraw">تعديل</button><button class="chip" data-act="fClear">إزالة</button></div>'
           : '<div class="fbar"><button class="chip" data-act="fDraw">ارسم حقلاً لتحليله وحده</button><span class="muted">إحصاءات وسلسلة زمنية ومناطق داخل حدوده</span></div>') + stToolBody();
     }
     const hasVals = (st.tool === 'cmp' && st.cmpRes && st.cmpRes.mode === 'diff') || (st.tool === 'cls' && st.cls && st.cls.sc === sc) || (st.layer && st.layer.values && st.layer.sc === sc);
@@ -1915,6 +2187,7 @@
       (hasVals ? '<button class="btn sm ghost" data-act="stTif">GeoTIFF للقيم</button>' : '') +
       (st.ts && st.ts.pts.length && !st.ts.running ? '<button class="btn sm ghost" data-act="stCsv">CSV للسلسلة</button>' : '') +
       '<button class="btn sm ghost" data-act="st3d"' + (an.overlay ? '' : ' disabled') + '>ثلاثي الأبعاد</button>' +
+      '<button class="btn sm ghost" data-act="stRep"' + (an.overlay ? '' : ' disabled') + '>تقرير صورة</button>' +
       '<button class="btn sm ghost" data-act="aSave">حفظ كموقع</button><button class="btn sm ghost" data-act="stPick">شرح المؤشرات</button></div>';
     panel.innerHTML = h;
     panel.hidden = false;
@@ -2020,8 +2293,8 @@
     if (!st || !st.ts) return;
     const f = v => Number.isFinite(v) ? v.toFixed(4) : '';
     const rows = st.ts.field
-      ? ['date,' + st.ts.v.id + '_field_mean,' + st.ts.v.id + '_field_p10,' + st.ts.v.id + '_field_p90,clear_share'].concat(st.ts.pts.map(p => [p.date, f(p.mean), f(p.p10), f(p.p90), p.clear.toFixed(2)].join(',')))
-      : ['date,' + st.ts.v.id + '_area_mean,' + st.ts.v.id + '_center,clear_share'].concat(st.ts.pts.map(p => [p.date, f(p.mean), f(p.center), p.clear.toFixed(2)].join(',')));
+      ? ['date,' + st.ts.v.id + '_field_mean,' + st.ts.v.id + '_field_p10,' + st.ts.v.id + '_field_p90,clear_share,rain_prev_10d_mm'].concat(st.ts.pts.map(p => [p.date, f(p.mean), f(p.p10), f(p.p90), p.clear.toFixed(2), st.ts.wx ? rainBefore(st.ts.wx, p.date, 10).toFixed(1) : ''].join(',')))
+      : ['date,' + st.ts.v.id + '_area_mean,' + st.ts.v.id + '_center,clear_share,rain_prev_10d_mm'].concat(st.ts.pts.map(p => [p.date, f(p.mean), f(p.center), p.clear.toFixed(2), st.ts.wx ? rainBefore(st.ts.wx, p.date, 10).toFixed(1) : ''].join(',')));
     saveFile(new Blob(['﻿' + rows.join('\n')], { type: 'text/csv' }), 'narsis-timeseries-' + st.ts.v.id + '-' + stamp() + '.csv');
   }
 
@@ -2188,6 +2461,8 @@
       fCancel: () => stFieldEnd(false),
       fUndo: () => { A.st.dpts.pop(); stFieldShapes(); renderAnalysisPanel(); },
       fClear: stFieldClear,
+      fSave: openSaveField,
+      stRep: stReport,
       stTl: stTimelapse,
       stTlSave: () => { const t = A.st.tl; if (t && t.blob) saveFile(t.blob, 'narsis-timelapse-' + stamp() + '.gif'); },
       st3d: open3D,
@@ -2305,7 +2580,12 @@
         text = new TextDecoder().decode(files.get(k));
       } else text = new TextDecoder().decode(buf);
       const res = NC.parseKML(text, DOMParser);
-      let count = 0;
+      let count = 0, nf = 0;
+      for (const p of res.placemarks) if (p.type === 'polygon' && p.coords.length >= 4) {
+        const pts = p.coords.slice(0, -1), before = fields.length;
+        addField(p.name || 'حقل مستورد', pts);
+        if (fields.length > before) nf++;
+      }
       for (const p of res.placemarks) {
         if (!p.coords.length) continue;
         const ll = p.coords.map(c => [c.lat, c.lng]);
@@ -2333,7 +2613,7 @@
       if (bnd.isValid()) map.fitBounds(bnd, { maxZoom: 18, paddingTopLeft: [10, topH()] });
       $('#fabKmz').hidden = false;
       fabState();
-      toast('تم استيراد ' + count + (count >= 3 && count <= 10 ? ' عناصر' : ' عنصراً') + ' من ' + f.name, 3500);
+      toast('تم استيراد ' + count + (count >= 3 && count <= 10 ? ' عناصر' : ' عنصراً') + ' من ' + f.name + (nf ? '، وأُضيف ' + nf + (nf === 1 ? ' حقل' : ' حقول') + ' إلى «حقولي»' : ''), 4000);
     } catch (err) {
       toast('تعذّرت قراءة الملف: ' + (err.message || err), 4500);
     }
@@ -2383,6 +2663,7 @@
     if (M.on) { M.pts.push({ lat: e.latlng.lat, lng: e.latlng.lng }); drawMeasure(); renderMeasurePanel(); return; }
     if (pick) { const f = pick; pick = null; f({ lat: e.latlng.lat, lng: e.latlng.lng }); }
   });
+  setTimeout(() => { markFieldsBadge(); checkFields(false); }, 4000);
   map.on('contextmenu', e => {
     if (M.on || (A && A.st && A.st.drawing)) return;
     pick = null;
@@ -2449,6 +2730,7 @@
       '<li>مؤشرا NDVI والرطوبة والطبقات الجيولوجية واستوديو الأقمار: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
       '<li>طرق الحساب الجيولوجي: نسب Sentinel-2 التي اقترحها van der Meer وزملاؤه (2014)، وتقنية Crosta لاختيار المكونات الرئيسية (Crósta وMoore 1989، Loughlin 1991)، وطريقة «الملء والطرح» لكشف المنخفضات المغلقة من نموذج الارتفاع.</li>' +
       '<li>البحث بالأسماء: Nominatim من OpenStreetMap.</li>' +
+      '<li>الأمطار والحرارة في السلسلة الزمنية: أرشيف <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (ترخيص CC BY 4.0)، وهو تقدير من نماذج الطقس للمنطقة لا قياس محطة في أرضك.</li>' +
       '<li>مكتبة الخرائط: Leaflet.</li></ul>' +
       '<h3 style="font-size:15px">حدود الدقة</h3><p class="muted">GPS الهاتف بين ±3 و±20 م عادة. صور الأقمار قد يكون عمرها سنوات. بيانات الارتفاع للتضاريس العامة فقط، ولا تغني عن رفع مساحي للأعمال الهندسية.</p>');
   }

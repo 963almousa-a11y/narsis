@@ -185,6 +185,11 @@ header{position:fixed;top:0;inset-inline:0;z-index:20;padding:calc(var(--st) + 8
 .tschart{width:100%;height:auto;display:block;margin:8px 0}
 .hist{width:100%;height:auto;display:block;margin:6px 0 0}
 .fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px;font-size:13.5px}
+.fcard{padding:10px 12px;margin:6px 0;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(127,224,255,.2);font-size:14px;line-height:1.6}
+.fcard .chips{margin:6px 0 0}
+.neg{color:#ff8a70}.pos{color:#8fe07a}
+nav button{position:relative}
+nav button.badge::after{content:'';position:absolute;top:8px;inset-inline-end:calc(50% - 18px);width:9px;height:9px;border-radius:50%;background:#e8603c;box-shadow:0 0 0 2px rgba(8,26,19,.98)}
 .fbar .sw{display:inline-block;vertical-align:-2px}
 .fbox{margin:6px 0;padding:8px 10px;border-radius:10px;background:rgba(127,224,255,.08);border:1px solid rgba(127,224,255,.25);font-size:13.5px}
 .tlbox{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
@@ -250,7 +255,7 @@ label.f input,label.f textarea{display:block;width:100%;margin-top:4px;border-ra
 <div id="fatal" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=1.6"></script>
-<script src="app.js?v=1.6"></script>
+<script src="core.js?v=1.7"></script>
+<script src="app.js?v=1.7"></script>
 </body>
 </html>
