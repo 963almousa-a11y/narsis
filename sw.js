@@ -1,6 +1,7 @@
 /* المهندس نرسيس — عامل الخدمة: يحفظ التطبيق ليفتح بلا إنترنت.
-   عند تعديل أي ملف غيّر رقم الإصدار V حتى تصل التحديثات إلى المستخدمين. */
-const V = 'narsis-v3';
+   ملفات التطبيق تُطلب من الشبكة أولاً (فتظهر التحديثات فوراً)، والذاكرة احتياط عند انقطاع الاتصال.
+   عند تعديل أي ملف غيّر رقم الإصدار V. */
+const V = 'narsis-v4';
 const TILES = 'narsis-tiles';
 const SHELL = ['./', './index.html', './app.js', './core.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png', './favicon.png'];
@@ -8,7 +9,8 @@ const CDN = ['https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.j
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(V).then(c => c.addAll(SHELL).then(() =>
+  // cache: 'reload' يتجاوز ذاكرة المتصفح حتى لا تُحفظ نسخة قديمة
+  e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))).then(() =>
     Promise.all(CDN.map(u => fetch(u, { mode: 'cors' }).then(r => r.ok && c.put(u, r)).catch(() => {}))))));
   self.skipWaiting();
 });
@@ -31,17 +33,21 @@ self.addEventListener('fetch', e => {
   if (req.headers.has('range')) return;
   const url = new URL(req.url);
 
-  // ملفات التطبيق: من الذاكرة فوراً، مع تحديث في الخلفية
+  // ملفات التطبيق: الشبكة أولاً مع التحقق من الخادم، ثم الذاكرة إن انقطع الاتصال
   if (url.origin === location.origin) {
     e.respondWith(caches.open(V).then(async c => {
-      const hit = await c.match(req, { ignoreSearch: true });
-      const net = fetch(req).then(r => { if (r.ok) c.put(req, r.clone()); return r; }).catch(() => hit || c.match('./'));
-      return hit || net;
+      try {
+        const r = await fetch(req, { cache: 'no-cache' });
+        if (r.ok) c.put(req, r.clone());
+        return r;
+      } catch (err) {
+        return (await c.match(req, { ignoreSearch: true })) || (await c.match('./')) || Response.error();
+      }
     }));
     return;
   }
 
-  // المكتبة والخطوط: من الذاكرة أولاً
+  // المكتبة والخطوط: من الذاكرة أولاً (لا تتغير)
   if (/(^|\.)cdnjs\.cloudflare\.com$|fonts\.googleapis\.com$|fonts\.gstatic\.com$/.test(url.hostname)) {
     e.respondWith(caches.open(V).then(async c => {
       const hit = await c.match(req);

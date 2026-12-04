@@ -12,6 +12,7 @@
     return;
   }
 
+  const VERSION = '1.2.1';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -1380,7 +1381,7 @@
     const install = standalone() ? '' : deferredPrompt
       ? '<button class="item" data-act="install"><span class="nm">ثبّت التطبيق على الشاشة الرئيسية<small>يعمل بعدها بملء الشاشة كأي تطبيق</small></span></button>'
       : isIOS ? '<div class="item"><span class="nm">لتثبيته على iPhone<small>اضغط زر المشاركة في Safari ثم «إضافة إلى الشاشة الرئيسية».</small></span></div>' : '';
-    openSheet(sheetHead('المزيد') + '<div class="list">' +
+    openSheet(sheetHead('المزيد <small class="muted">الإصدار ' + VERSION + '</small>') + '<div class="list">' +
       '<button class="item" data-act="imp"><span class="nm">استيراد ملف KMZ أو KML<small>من Google Earth أو Global Mapper أو أي تطبيق آخر</small></span></button>' +
       (importLayer.getLayers().length ? '<button class="item" data-act="clr"><span class="nm">إزالة الملفات المستوردة</span></button>' : '') +
       '<button class="item" data-act="exp"' + (places.length ? '' : ' disabled') + '><span class="nm">تصدير كل مواقعي (KMZ)<small>' + places.length + ' موقع محفوظ</small></span></button>' +
@@ -1419,7 +1420,7 @@
   }
   function openAbout() {
     openSheet(sheetHead('عن المهندس نرسيس') +
-      '<p>الإصدار 1.2 · مجاني بالكامل، بلا حساب ولا إعلانات. مواقعك المحفوظة تبقى في متصفح جهازك فقط ولا تُرسل إلى أي خادم.</p>' +
+      '<p>الإصدار ' + VERSION + ' · مجاني بالكامل، بلا حساب ولا إعلانات. مواقعك المحفوظة تبقى في متصفح جهازك فقط ولا تُرسل إلى أي خادم.</p>' +
       '<h3 style="font-size:15px">مصادر البيانات</h3><ul class="steps">' +
       '<li>صور الأقمار الصناعية: Esri World Imagery (Esri، Maxar، Earthstar Geographics).</li>' +
       '<li>الخرائط: OpenStreetMap وOpenTopoMap.</li>' +
@@ -1443,6 +1444,12 @@
     navigator.permissions.query({ name: 'geolocation' }).then(r => { if (r.state === 'granted') startGPS(); }).catch(() => {});
   }
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // عند وصول نسخة جديدة يعاد تحميل الصفحة مرة واحدة لتظهر فوراً
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !reloaded) { reloaded = true; location.reload(); }
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
   }
 })();
