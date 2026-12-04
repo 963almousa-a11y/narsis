@@ -1544,7 +1544,7 @@
     return { w: N, h: N, data: out, stats: Object.assign(st, { lo, hi }) };
   }
   /** تركيب ألوان: تمديد كل قناة بين 2% و98% من البكسلات الصافية */
-  function layerRGB(r, g, b, mask, N) {
+  function layerRGB(r, g, b, mask, N, fixed) {
     const n = N * N, out = new Uint8ClampedArray(n * 4);
     let clear = 0;
     for (let i = 0; i < n; i++) if (!mask[i]) clear++;
@@ -1556,7 +1556,8 @@
       const lo = s.length ? quant(s, 0.02) : 0, hi = s.length ? quant(s, 0.98) : 0.3;
       return [lo, hi - lo > 1e-6 ? hi - lo : 1e-6];
     };
-    const R = rng(r), G = rng(g), B = rng(b);
+    // fixed: مدى ثابت (من صورة سابقة) حتى لا يتغير السطوع بين لقطات الفيلم الزمني
+    const R = fixed ? fixed.r : rng(r), G = fixed ? fixed.g : rng(g), B = fixed ? fixed.b : rng(b);
     for (let p = 0, i = 0; p < n; p++, i += 4) {
       if (mask[p] === 2) { out[i + 3] = 0; continue; }
       out[i] = 255 * Math.pow(clamp((r[p] - R[0]) / R[1], 0, 1), 0.9);
@@ -1705,11 +1706,133 @@
     return u8;
   }
 
+  /* ---------- الحقول، الفيلم الزمني (GIF)، العرض ثلاثي الأبعاد ---------- */
+  /** قناع مضلع على شبكة مربع مركاتور N×N: 1 لمراكز الخلايا داخل المضلع (مسح أفقي سطراً سطراً) */
+  function polyMask(box, N, pts) {
+    const P = pts.map(p => project(p.lat, p.lng, box.z)), m = new Uint8Array(N * N);
+    const w = (box.x1 - box.x0) / N, h = (box.y1 - box.y0) / N;
+    for (let j = 0; j < N; j++) {
+      const y = box.y0 + (j + 0.5) * h, xs = [];
+      for (let i = 0, k = P.length - 1; i < P.length; k = i++) {
+        const a = P[i], b = P[k];
+        if ((a.y > y) !== (b.y > y)) xs.push(a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y));
+      }
+      xs.sort((p, q) => p - q);
+      for (let t = 0; t + 1 < xs.length; t += 2) {
+        const c0 = Math.max(0, Math.ceil((xs[t] - box.x0) / w - 0.5)), c1 = Math.min(N - 1, Math.floor((xs[t + 1] - box.x0) / w - 0.5));
+        for (let c = c0; c <= c1; c++) m[j * N + c] = 1;
+      }
+    }
+    return m;
+  }
+  /** مربع يحيط بالمضلع مع هامش صغير (ضلعه 100 م على الأقل) */
+  function fieldBox(pts, z) {
+    let s = 90, n = -90, w = 180, e = -180;
+    for (const p of pts) { s = Math.min(s, p.lat); n = Math.max(n, p.lat); w = Math.min(w, p.lng); e = Math.max(e, p.lng); }
+    const c = { lat: (s + n) / 2, lng: (w + e) / 2 };
+    const side = Math.max(100, 1.1 * Math.max(distance({ lat: c.lat, lng: w }, { lat: c.lat, lng: e }), distance({ lat: s, lng: c.lng }, { lat: n, lng: c.lng })) + 20);
+    return squareBox(c, side, z);
+  }
+
+  /** ترميز GIF متحرك: لوحة 6×7×6 لوناً مع تنقيط Bayer، وضغط LZW بأسلوب omggif */
+  const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  function gifLZW(out, minCode, ix) {
+    out.push(minCode);
+    let sub = out.length; out.push(0);
+    const clear = 1 << minCode, eoi = clear + 1;
+    let next = eoi + 1, size = minCode + 1, cur = 0, shift = 0, table = new Map();
+    const flush = n => { while (shift >= n) { out.push(cur & 255); cur >>>= 8; shift -= 8; if (out.length === sub + 256) { out[sub] = 255; sub = out.length; out.push(0); } } };
+    const emit = c => { cur |= c << shift; shift += size; flush(8); };
+    emit(clear);
+    let buf = ix[0];
+    for (let i = 1; i < ix.length; i++) {
+      const k = ix[i], key = buf << 8 | k, code = table.get(key);
+      if (code !== undefined) { buf = code; continue; }
+      emit(buf);
+      if (next === 4096) { emit(clear); next = eoi + 1; size = minCode + 1; table = new Map(); }
+      else { if (next >= (1 << size)) size++; table.set(key, next++); }
+      buf = k;
+    }
+    emit(buf); emit(eoi); flush(1);
+    if (out.length === sub + 1) out[sub] = 0;
+    else { out[sub] = out.length - sub - 1; out.push(0); }
+  }
+  function encodeGIF(frames, w, h, delayCs) {
+    const out = [], u16 = v => out.push(v & 255, (v >> 8) & 255);
+    for (const ch of 'GIF89a') out.push(ch.charCodeAt(0));
+    u16(w); u16(h); out.push(0xF7, 0, 0);
+    for (let i = 0; i < 256; i++) {
+      if (i < 252) out.push(Math.round(Math.floor(i / 42) * 51), Math.round(Math.floor(i / 6) % 7 * 42.5), Math.round(i % 6 * 51));
+      else out.push(0, 0, 0);
+    }
+    out.push(0x21, 0xFF, 11); for (const ch of 'NETSCAPE2.0') out.push(ch.charCodeAt(0)); out.push(3, 1, 0, 0, 0);
+    const ix = new Uint8Array(w * h);
+    for (const f of frames) {
+      for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) {
+        const d = (BAYER4[(y & 3) * 4 + (x & 3)] + 0.5) / 16 - 0.5, a = f[p * 4 + 3] / 255;
+        const q = (v, L) => clamp(Math.round(v * a / 255 * (L - 1) + d), 0, L - 1);
+        ix[p] = q(f[p * 4], 6) * 42 + q(f[p * 4 + 1], 7) * 6 + q(f[p * 4 + 2], 6);
+      }
+      out.push(0x21, 0xF9, 4, 0x04); u16(delayCs); out.push(0, 0);
+      out.push(0x2C); u16(0); u16(0); u16(w); u16(h); out.push(0);
+      gifLZW(out, 8, ix);
+    }
+    out.push(0x3B);
+    return Uint8Array.from(out);
+  }
+
+  /** شبكة تضاريس للعرض ثلاثي الأبعاد: مواضع وأشعة عمودية وإحداثيات صورة وفهارس مثلثات */
+  function terrainMesh(E, NE, frac, n, exag, side) {
+    const pos = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2), nrm = new Float32Array(n * n * 3), H = new Float32Array(n * n);
+    const at = (fx, fy) => {
+      const x = clamp((0.5 + (fx - 0.5) * frac) * NE - 0.5, 0, NE - 1), y = clamp((0.5 + (fy - 0.5) * frac) * NE - 0.5, 0, NE - 1);
+      const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(x0 + 1, NE - 1), y1 = Math.min(y0 + 1, NE - 1), tx = x - x0, ty = y - y0;
+      return (E[y0 * NE + x0] * (1 - tx) + E[y0 * NE + x1] * tx) * (1 - ty) + (E[y1 * NE + x0] * (1 - tx) + E[y1 * NE + x1] * tx) * ty;
+    };
+    let lo = Infinity, hi = -Infinity;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const v = at(i / (n - 1), j / (n - 1)); H[j * n + i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    const k = exag / side;
+    for (let j = 0, p = 0; j < n; j++) for (let i = 0; i < n; i++, p++) {
+      pos[p * 3] = i / (n - 1) - 0.5; pos[p * 3 + 1] = (H[p] - lo) * k; pos[p * 3 + 2] = j / (n - 1) - 0.5;
+      uv[p * 2] = i / (n - 1); uv[p * 2 + 1] = j / (n - 1);
+    }
+    const d = 1 / (n - 1);
+    for (let j = 0, p = 0; j < n; j++) for (let i = 0; i < n; i++, p++) {
+      const hx = (pos[(j * n + Math.min(i + 1, n - 1)) * 3 + 1] - pos[(j * n + Math.max(i - 1, 0)) * 3 + 1]) / ((Math.min(i + 1, n - 1) - Math.max(i - 1, 0)) * d);
+      const hz = (pos[(Math.min(j + 1, n - 1) * n + i) * 3 + 1] - pos[(Math.max(j - 1, 0) * n + i) * 3 + 1]) / ((Math.min(j + 1, n - 1) - Math.max(j - 1, 0)) * d);
+      const l = Math.hypot(hx, 1, hz);
+      nrm[p * 3] = -hx / l; nrm[p * 3 + 1] = 1 / l; nrm[p * 3 + 2] = -hz / l;
+    }
+    const idx = new Uint16Array((n - 1) * (n - 1) * 6);
+    for (let j = 0, q = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
+      const a = j * n + i, b = a + 1, c = a + n, e = c + 1;
+      idx[q++] = a; idx[q++] = c; idx[q++] = b; idx[q++] = b; idx[q++] = c; idx[q++] = e;
+    }
+    return { pos, uv, nrm, idx, relief: hi - lo, lo, hi };
+  }
+  /** مصفوفات 4×4 (عمودية الترتيب) لكاميرا منظورية تدور حول المركز */
+  function mat4Persp(fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+    return Float32Array.of(f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0);
+  }
+  function mat4LookAt(eye, at, up) {
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], nor = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const z = nor(sub(eye, at)), x = nor(cross(up, z)), y = cross(z, x);
+    return Float32Array.of(x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1);
+  }
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+    return o;
+  }
+
   const api = {
     s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
     jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
     S2_BANDS, S2_COMBOS, S2_INDICES, INDEX_GROUPS, RAMPS, compileFormula, s2Reflectance, maskFrom, evalFormula, summarize, histogram, classAreas, zones, majority,
     layerScalar, layerRGB, changeLayer, kmeans, layerClasses, pointInGeom, boxMercator, writeGeoTIFF,
+    polyMask, fieldBox, encodeGIF, terrainMesh, mat4Persp, mat4LookAt, mat4Mul,
     utmForward, utmFromEPSG, openTiff, tiffLevel, lzwDecode, decodeTile, readWindow, utmGrid, windowFor, sampleNearest,
     s2Indices, layerIndex, NDVI_CLASSES, NDWI_CLASSES, RAMP_NDVI, RAMP_NDWI, SCL_BAD,
     normDigits, parseLatLng, fmtDistance, fmtArea, fmtInt, cardinal, cardinalTo, cardinalShort,
