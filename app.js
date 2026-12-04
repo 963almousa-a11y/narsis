@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '1.9';
+  const VERSION = '2.0';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -154,11 +154,14 @@
   const GEO_SIZES = [{ s: 1000, l: '1 كم', d: '100 هكتار' }, { s: 3000, l: '3 كم', d: '9 كم²' }, { s: 5000, l: '5 كم', d: '25 كم²' }];
   const STUDIO_SIZES = [{ s: 1000, l: '1 كم', d: '100 هكتار' }, { s: 3000, l: '3 كم', d: '9 كم²' }, { s: 5000, l: '5 كم', d: '25 كم²' }, { s: 10000, l: '10 كم', d: '100 كم²' },
     { s: 20000, l: '20 كم', d: 'منطقة' }, { s: 50000, l: '50 كم', d: 'إقليم' }];
-  let modeSel = ['geo', 'studio'].includes(store.get('mode', 'land')) ? store.get('mode') : 'land';
+  const SURFER_SIZES = [{ s: 250, l: '250 م', d: '6.25 هكتار' }, { s: 500, l: '500 م', d: '25 هكتار' }, { s: 1000, l: '1 كم', d: '100 هكتار' }, { s: 3000, l: '3 كم', d: '9 كم²' }, { s: 5000, l: '5 كم', d: '25 كم²' }];
+  let modeSel = ['geo', 'studio', 'surfer'].includes(store.get('mode', 'land')) ? store.get('mode') : 'land';
   let geoSizeSel = store.get('geoSize', 3000);
   if (!GEO_SIZES.some(z => z.s === geoSizeSel)) geoSizeSel = 3000;
   let studioSizeSel = store.get('studioSize', 3000);
   if (!STUDIO_SIZES.some(z => z.s === studioSizeSel)) studioSizeSel = 3000;
+  let surferSizeSel = store.get('surferSize', 1000);
+  if (!SURFER_SIZES.some(z => z.s === surferSizeSel)) surferSizeSel = 1000;
   let sizeSel = store.get('size', 100);
   if (!SIZES.some(z => z.s === sizeSel)) sizeSel = 100;
 
@@ -246,7 +249,7 @@
     const fn = b.dataset.act === 'close' ? closeSheet : sheetActs[b.dataset.act];
     if (fn) { e.preventDefault(); fn(b, e); }
   });
-  addEventListener('keydown', e => { if (e.key === 'Escape') { closeSheet(); $('#results').hidden = true; $('#baseMenu').hidden = true; } });
+  addEventListener('keydown', e => { if (e.key === 'Escape') { sfCloseViewer(); closeSheet(); $('#results').hidden = true; $('#baseMenu').hidden = true; } });
   const sheetHead = (title, extra) => '<div class="ph"><h3 style="flex:1">' + title + '</h3>' + (extra || '') + '<button class="x" data-act="close" aria-label="إغلاق">' + I.close + '</button></div>';
 
   /* ---------- البلاطات والارتفاع ---------- */
@@ -643,28 +646,31 @@
   }
 
   /* ---------- قائمة الضغط المطول ---------- */
-  const curSize = () => modeSel === 'geo' ? geoSizeSel : modeSel === 'studio' ? studioSizeSel : sizeSel;
+  const curSize = () => modeSel === 'geo' ? geoSizeSel : modeSel === 'studio' ? studioSizeSel : modeSel === 'surfer' ? surferSizeSel : sizeSel;
   function sizeChips() {
-    const list = modeSel === 'geo' ? GEO_SIZES : modeSel === 'studio' ? STUDIO_SIZES : SIZES, cur = curSize();
+    const list = modeSel === 'geo' ? GEO_SIZES : modeSel === 'studio' ? STUDIO_SIZES : modeSel === 'surfer' ? SURFER_SIZES : SIZES, cur = curSize();
     const hint = modeSel === 'geo'
       ? 'للمساحات الكبيرة في الأراضي الجرداء: 11 طبقة للصخور وأكاسيد الحديد والطين وتقنية Crosta والصدوع والمنخفضات. يُنزّل بين 10 و30 ميغابايت.'
+      : modeSel === 'surfer'
+        ? 'ست خرائط بأسلوب برنامج Surfer لسطح المربع: كنتور ملوّن، وكنتور فوق صورة القمر، وتظليل، وسطح وشبكة ثلاثيا الأبعاد، وخريطة الشذوذ، مع شبكة GRD تفتح في Surfer. المتغير الارتفاع أو سطوع الصورة، وكلاهما يصف السطح فقط.'
       : modeSel === 'studio'
         ? 'أرشيف Sentinel-2 بكل تواريخه: 12 تركيبة ألوان و35 مؤشراً ومعادلتك الخاصة، ومقارنة تاريخين وخريطة التغيّر، وسلسلة زمنية، وتصنيف ومناطق. مربعا 20 و50 كم يُقرآن بدقة أقل (40 و80 م) فيبقى التحميل خفيفاً.'
         : 'تباين وخضرة وحواف وانحدار وكنتور وجريان مياه وNDVI ورطوبة.';
     const modeBtn = (m, l) => '<button data-act="mode" data-m="' + m + '" class="' + (modeSel === m ? 'on' : '') + '" role="radio" aria-checked="' + (modeSel === m) + '">' + l + '</button>';
-    return '<div id="sizeBox"><div class="seg tools" role="radiogroup" aria-label="نوع التحليل" style="margin:6px 0">' +
-      modeBtn('land', 'تحليل الأرض') + modeBtn('geo', 'جيولوجي') + modeBtn('studio', 'استوديو الأقمار') + '</div>' +
+    return '<div id="sizeBox"><div class="seg tools g2" role="radiogroup" aria-label="نوع التحليل" style="margin:6px 0">' +
+      modeBtn('land', 'تحليل الأرض') + modeBtn('geo', 'جيولوجي') + modeBtn('studio', 'استوديو الأقمار') + modeBtn('surfer', 'تحليل Surfer') + '</div>' +
       '<p class="muted" style="margin:4px 0">' + hint + '</p>' +
       '<div class="chips" role="radiogroup" aria-label="حجم مربع التحليل">' + list.map(z => '<button class="chip' + (z.s === cur ? ' on' : '') + '" data-act="size" data-s="' + z.s + '" role="radio" aria-checked="' + (z.s === cur) + '">' + z.l + '<small>' + z.d + '</small></button>').join('') + '</div></div>';
   }
   function pickSize(b) {
     if (modeSel === 'geo') { geoSizeSel = +b.dataset.s; store.set('geoSize', geoSizeSel); }
     else if (modeSel === 'studio') { studioSizeSel = +b.dataset.s; store.set('studioSize', studioSizeSel); }
+    else if (modeSel === 'surfer') { surferSizeSel = +b.dataset.s; store.set('surferSize', surferSizeSel); }
     else { sizeSel = +b.dataset.s; store.set('size', sizeSel); }
     sheet.querySelectorAll('[data-act=size]').forEach(x => { const on = +x.dataset.s === curSize(); x.classList.toggle('on', on); x.setAttribute('aria-checked', on); });
   }
   function pickMode(b) {
-    modeSel = ['geo', 'studio'].includes(b.dataset.m) ? b.dataset.m : 'land';
+    modeSel = ['geo', 'studio', 'surfer'].includes(b.dataset.m) ? b.dataset.m : 'land';
     store.set('mode', modeSel);
     const box = sheet.querySelector('#sizeBox');
     if (box) box.outerHTML = sizeChips();
@@ -889,6 +895,7 @@
       fieldLayer.clearLayers();
       seaLayer.clearLayers();
       if (A.inner) map.removeLayer(A.inner);
+      if (A.sf) { sfDropAll(A); sfCloseViewer(); }
     }
     A = null;
     if (panelMode === 'analysis') hidePanel();
@@ -2772,6 +2779,676 @@
       '<button class="chip' + (i === sel ? ' on' : '') + '" data-act="s2date" data-i="' + i + '">' + fmtDate(c.dt, true) + '<small>غيوم المشهد ' + Math.round(c.cc || 0) + '%</small></button>').join('') + '</div>';
   }
 
+  /* ---------- تحليل Surfer: ست خرائط بأسلوب برنامج Surfer لسطح المربع ---------- */
+  // المتغير Z هو الارتفاع (نموذج ارتفاع رقمي) أو سطوع صورة القمر. الشبكة على مربع UTM حقيقي بالأمتار حتى تفتح في Surfer كما هي،
+  // ثم تُرسم على الخريطة بتحويل خطي لكل نصف من المربع (المربع مائل قليلاً عن الشمال الحقيقي بزاوية تقارب الشبكة).
+  const SF_LAYERS = [
+    { short: 'كنتور ملوّن', name: 'خريطة كنتور ملوّنة', file: 'filled-contour', flat: true, what: 'كل مساحة بين خطّي كنتور بلون واحد، والقيم مكتوبة على الخطوط الرئيسية.' },
+    { short: 'كنتور وصورة', name: 'كنتور فوق صورة القمر', file: 'contour-on-imagery', flat: true, what: 'خطوط الكنتور ملوّنة حسب قيمتها فوق صورة القمر، لربط شكل السطح بما على الأرض.' },
+    { short: 'تظليل', name: 'تضاريس مظلّلة ملوّنة', file: 'shaded-relief', flat: true, what: 'ألوان متدرجة مع ظل ضوء من الشمال الغربي يُبرز الحواف والمنحدرات الصغيرة.' },
+    { short: 'سطح 3D', name: 'سطح ثلاثي الأبعاد', file: '3d-surface', what: 'السطح مجسّماً ومضاءً وملوّناً حسب القيمة، بمنظر متوازٍ كما في Surfer.' },
+    { short: 'شبكة 3D', name: 'شبكة ثلاثية الأبعاد', file: '3d-wireframe', what: 'خطوط الشبكة على السطح المجسّم (Wireframe)، تُظهر شكله بوضوح.' },
+    { short: 'الشذوذ', name: 'خريطة المتبقي (الشذوذ)', file: 'residual', flat: true, what: 'القيمة ناقص الاتجاه العام للمنطقة: الأحمر أعلى من محيطه والأزرق أخفض، والمرقّم ما تجاوز 1.5 انحراف معياري.' }
+  ];
+  const SF_VARS = {
+    dem: { name: 'الارتفاع', unit: 'م', title: 'الارتفاع (م)', hi: 'أعلى', lo: 'أخفض', src: 'الارتفاع من نموذج ارتفاع رقمي (Terrarium/SRTM) دقته الأصلية نحو 30 م',
+      note: 'الارتفاع من نموذج رقمي دقته الأصلية نحو 30 م وما بين نقاطه استيفاء، فلا تظهر التفاصيل الأصغر من ذلك. الخرائط تصف سطح الأرض فقط.' },
+    img: { name: 'سطوع الصورة', unit: '', title: 'سطوع صورة القمر (0 إلى 255)', hi: 'أفتح', lo: 'أغمق', src: 'السطوع من صورة Esri World Imagery (مزيج القنوات الثلاث بأوزان الإضاءة)',
+      note: 'السطوع يعكس لون السطح وظلاله لحظة التقاط الصورة (تربة، صخر، نبات، أسطح، ظلال)، وليس ارتفاعاً ولا ما تحت الأرض.' }
+  };
+  const SF_VIEWS = [{ az: 225, l: 'الجنوب الغربي' }, { az: 315, l: 'الشمال الغربي' }, { az: 45, l: 'الشمال الشرقي' }, { az: 135, l: 'الجنوب الشرقي' }];
+  const SF_FONT = '"IBM Plex Sans Arabic", system-ui, sans-serif', SF_W = 1400, SF_MF = 1000;
+  const sfDec = iv => { let d = 0; while (d < 6 && Math.abs(iv * 10 ** d - Math.round(iv * 10 ** d)) > 1e-6) d++; return d; };
+  const sfFmt = (v, d) => { if (!Number.isFinite(v)) return '—'; const [i, f] = Math.abs(v).toFixed(d).split('.'); return (v < 0 && +Math.abs(v).toFixed(d) ? '-' : '') + i.replace(/\B(?=(\d{3})+$)/g, ',') + (f ? '.' + f : ''); };
+  // علامة اتجاه يسارية حول الرقم داخل نص عربي حتى تبقى الإشارة (- + ± ×) والدرجة في مكانها؛ الوحدة العربية تبقى خارجها
+  const sfIso = s => '\u200e' + s + '\u200e';
+  const sfZd = an => an.sf.v === 'dem' ? 1 : 0;
+  const sfName = (an, k) => '0' + k + '-' + SF_LAYERS[k - 1].file + '-' + an.sf.v + '.png';
+  function sfCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  const sfBlob = (cv, type) => new Promise(res => cv.toBlob(res, type || 'image/png'));
+  // تفريغ اللوحة فوراً بدل انتظار جامع الذاكرة (مهم في Safari على iPhone لأن لذاكرة اللوحات حداً)
+  const sfFree = c => { if (c && c.width) { c.width = 0; c.height = 0; } };
+
+  async function runSurfer(center, side) {
+    const id = runId, h = NC.surferSpacing(side), q = NC.utmSquare(center, side, h), C = [q.nw, q.ne, q.sw, q.se];
+    const bb = [[Math.min(...C.map(p => p.lat)), Math.min(...C.map(p => p.lng))], [Math.max(...C.map(p => p.lat)), Math.max(...C.map(p => p.lng))]];
+    let v = store.get('sfVar', 'dem');
+    if (!SF_VARS[v]) v = 'dem';
+    A = { id, mode: 'surfer', center: { lat: q.center.lat, lng: q.center.lng }, side, layers: {}, status: {}, err: {}, cur: 1, opacity: store.get('opacity', 0.85), sq: q, sf: { v, Z: {}, fail: {}, view: 0, gen: 0 } };
+    A.frame = L.polygon([q.nw, q.ne, q.se, q.sw].map(p => [p.lat, p.lng]), { color: '#f2d68e', weight: 2, fill: false, interactive: false }).addTo(map);
+    panelMode = 'analysis';
+    renderAnalysisPanel();
+    const tb = $('#targetBar'), tbH = tb && !tb.hidden ? tb.offsetHeight + 8 : 0;
+    map.fitBounds(bb, { paddingTopLeft: [16, topH() + tbH + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 20 });
+    const S = A.sf, why = e => (e && e.message) || 'خطأ في الاتصال';
+    const [ri, rd] = await Promise.allSettled([loadImagery(q.center, side * 1.1), sfLoadDEM(q)]);
+    if (id !== runId) return;
+    if (ri.status === 'fulfilled') {
+      S.im = ri.value;
+      try { S.Z.img = sfBrightness(q, ri.value); } catch (e) { S.fail.img = 'تعذّر حساب سطوع الصورة: ' + why(e); }
+    } else S.fail.img = 'تعذّرت قراءة صورة القمر الصناعي: ' + why(ri.reason);
+    if (rd.status === 'fulfilled') S.Z.dem = rd.value; else S.fail.dem = 'تعذّر تحميل بيانات الارتفاع: ' + why(rd.reason);
+    if (!S.Z[S.v]) S.v = S.Z.dem ? 'dem' : 'img';
+    if (!S.Z[S.v]) { A.status.all = 'fail'; return renderAnalysisPanel(); }
+    sfBuild();
+  }
+  // إحداثيات بكسل Web Mercator لكل عقدة عند التكبير z (إسقاط دقيق من UTM)
+  function sfNodes(q, z) {
+    const G = q.G, X = new Float64Array(G * G), Y = new Float64Array(G * G);
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      const ll = NC.utmInverse(q.E0 + i * q.h, q.N1 - j * q.h, q.zone, q.south), p = NC.project(ll.lat, ll.lng, z);
+      X[j * G + i] = p.x; Y[j * G + i] = p.y;
+    }
+    return { X, Y };
+  }
+  async function sfLoadDEM(q) {
+    const c = q.center, ext = q.side * 1.15, z = NC.zoomForSide(c.lat, ext, Math.max(128, 2 * ext / q.h), 15), box = NC.squareBox(c, ext, z);
+    const m = await mosaic(box, DEM, true), d = m.ctx.getImageData(0, 0, m.w, m.h).data, G = q.G, nd = sfNodes(q, z), Z = new Float32Array(G * G);
+    const el = (x, y) => { x = Math.min(m.w - 1, Math.max(0, x)); y = Math.min(m.h - 1, Math.max(0, y)); const i = (y * m.w + x) * 4; return NC.terrarium(d[i], d[i + 1], d[i + 2]); };
+    for (let k = 0; k < G * G; k++) {
+      const px = nd.X[k] - m.ox - 0.5, py = nd.Y[k] - m.oy - 0.5, x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0;
+      Z[k] = (el(x0, y0) * (1 - fx) + el(x0 + 1, y0) * fx) * (1 - fy) + (el(x0, y0 + 1) * (1 - fx) + el(x0 + 1, y0 + 1) * fx) * fy;
+    }
+    // تنعيم بقدر دقة المصدر (نحو 30 م) حتى لا تظهر حواف الاستيفاء في الكنتور
+    const sg = 0.35 * 30 / q.h;
+    return sg > 0.6 ? NC.gaussBlur(Z, G, G, sg) : Z;
+  }
+  function sfBrightness(q, r) {
+    const w = r.img.w, n = w * w, src = r.img.data, Lm = new Float32Array(n);
+    for (let i = 0; i < n; i++) Lm[i] = 0.299 * src[4 * i] + 0.587 * src[4 * i + 1] + 0.114 * src[4 * i + 2];
+    const s = (r.box.x1 - r.box.x0) / w, mpp = NC.metersPerPixel(q.center.lat, r.z) * s;
+    const Lb = NC.gaussBlur(Lm, w, w, 0.5 * q.h / mpp), G = q.G, nd = sfNodes(q, r.z), Z = new Float32Array(G * G);
+    for (let k = 0; k < G * G; k++) Z[k] = NC.bilinearAt(Lb, w, w, (nd.X[k] - r.box.x0) / s - 0.5, (nd.Y[k] - r.box.y0) / s - 0.5);
+    return NC.gaussBlur(Z, G, G, 1);
+  }
+  function sfAnalyse(an, Z) {
+    const S = an.sf, q = an.sq, G = q.G, st = NC.gridStats(Z), srt = Float32Array.from(Z).filter(v => !isNaN(v)).sort(), pq = f => srt[Math.floor(f * (srt.length - 1))];
+    st.med = srt.length ? srt[srt.length >> 1] : NaN;
+    // مجال الألوان والكنتور: كامل للارتفاع، و1% إلى 99% للسطوع حتى لا يبتلع سقف لامع أو ظل واحد كل الألوان
+    let lo = st.min, hi = st.max;
+    if (S.v === 'img' && srt.length > 100 && pq(0.99) - pq(0.01) > 1e-3) { lo = pq(0.01); hi = pq(0.99); }
+    const range = st.max - st.min, iv = NC.niceInterval(hi - lo > 0 ? hi - lo : 1, 14), lv = NC.contourLevels(lo, hi, iv);
+    const mj = lv.length >= 12 ? 5 : lv.length >= 6 ? 2 : 1, major = l => Math.round(l / iv) % mj === 0;
+    const sigma = Math.max(4, (G - 1) / 10), res = NC.residualGrid(Z, G, sigma, 1.5, S.v === 'dem' ? 0.1 : 1);
+    const zones = NC.anomalyZones(res.R, G, res.thr, Math.max(4, Math.round(G * G / 5000))).slice(0, 12).map(z => {
+      const E = q.E0 + z.x * q.h, N = q.N1 - z.y * q.h;
+      return Object.assign(z, { E, N, ll: NC.utmInverse(E, N, q.zone, q.south), area: z.n * q.h * q.h });
+    });
+    const a = { st, lo, hi: hi > lo ? hi : lo + 1, clip: lo > st.min || hi < st.max, iv, lv, mj, major, chains: NC.chainIsolines(NC.isolines(Z, G, lv)), res, sigma, zones, dec: sfDec(iv) };
+    // تضخيم الظل حسب انحدار السطح نفسه (90% من الميول) حتى يظهر التضرّس في الأرض المستوية والوعرة على السواء
+    const gr = [];
+    for (let y = 1; y < G - 1; y += 2) for (let x = 1; x < G - 1; x += 2) { const i = y * G + x, g = Math.hypot(Z[i + 1] - Z[i - 1], Z[i + G] - Z[i - G]) / (2 * q.h); if (!isNaN(g)) gr.push(g); }
+    gr.sort((p, r) => p - r);
+    const g90 = gr.length ? gr[Math.floor(gr.length * 0.9)] : 0;
+    a.zf = g90 > 1e-9 ? (S.v === 'dem' ? Math.min(50, Math.max(1, 0.7 / g90)) : 0.7 / g90) : 1;
+    if (S.v === 'dem') {
+      const sl = NC.terrainDerivatives(Z, G, q.h).slope, P = NC.planeFit(Z, G);
+      let s = 0, n = 0, mx = 0;
+      for (let i = 0; i < sl.length; i++) if (!isNaN(sl[i])) { s += sl[i]; n++; if (sl[i] > mx) mx = sl[i]; }
+      a.slope = { mean: n ? s / n : NaN, max: mx };
+      a.trend = { perKm: Math.hypot(P.b, P.c) / q.h * 1000, bearing: (Math.atan2(-P.b, P.c) * 180 / Math.PI + 360) % 360 };
+    }
+    // تقارب الشبكة γ: الزاوية من الشمال الحقيقي إلى شمال UTM (سالبة غرب خط الطول المركزي في نصف الكرة الشمالي)
+    const u0 = NC.toUTM(an.center.lat, an.center.lng), u1 = NC.toUTM(an.center.lat + 0.001, an.center.lng);
+    a.gamma = -Math.atan2(u1.E - u0.E, u1.N - u0.N) * 180 / Math.PI;
+    a.rel = S.v === 'dem' ? Math.min(0.6, Math.max(0.22, range / q.side)) : 0.25;
+    a.ve = S.v === 'dem' && range > 0 ? a.rel * q.side / range : null;
+    return a;
+  }
+  function sfDrop(ly) {
+    if (!ly) return;
+    for (const u of [ly.url, ly.prev, ly.ov && ly.ov.url]) if (u) URL.revokeObjectURL(u);
+  }
+  function sfDropAll(an) { for (const k in an.layers) sfDrop(an.layers[k]); an.layers = {}; }
+  async function sfBuild() {
+    const an = A, S = an.sf, gen = ++S.gen, stale = () => A !== an || S.gen !== gen;
+    sfDropAll(an); S.ready = false; S.a = null;
+    if (an.overlay) { map.removeLayer(an.overlay); an.overlay = null; }
+    renderAnalysisPanel();
+    await tick(); if (stale()) return;
+    S.a = sfAnalyse(an, S.Z[S.v]);
+    const order = [an.cur, 1, 2, 3, 4, 5, 6].filter((k, i, a) => a.indexOf(k) === i);
+    for (const k of order) {
+      await tick(); if (stale()) return;
+      let ly;
+      try { ly = await sfMake(an, k); } catch (e) { ly = { err: 'تعذّر رسم هذه الخريطة: ' + ((e && e.message) || e) }; }
+      if (stale()) { sfDrop(ly); return; }
+      an.layers[k] = ly;
+      if (k === an.cur) sfShow(k); else renderAnalysisPanel();
+    }
+    S.ready = true;
+    renderAnalysisPanel();
+  }
+  function sfShow(k) {
+    const an = A;
+    if (!an || an.mode !== 'surfer') return;
+    an.cur = k;
+    if (an.overlay) { map.removeLayer(an.overlay); an.overlay = null; }
+    const ly = an.layers[k];
+    if (ly && ly.ov) an.overlay = L.imageOverlay(ly.ov.url, [[ly.ov.b.s, ly.ov.b.w], [ly.ov.b.n, ly.ov.b.e]], { opacity: ovOp(), interactive: false }).addTo(map);
+    renderAnalysisPanel();
+  }
+
+  /* رسم الخرائط: لوحة الخريطة في فضاء الشبكة (x شرقاً وy جنوباً)، ثم صفحة بأسلوب Surfer حولها */
+  function sfRaster(G, R, fn) {
+    const cv = sfCanvas(R, R), x = cv.getContext('2d'), img = x.createImageData(R, R), d = img.data, f = (G - 1) / R;
+    for (let py = 0; py < R; py++) {
+      const gy = (py + 0.5) * f;
+      for (let px = 0; px < R; px++) {
+        const c = fn((px + 0.5) * f, gy), i = (py * R + px) * 4;
+        if (!c) continue;
+        d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+      }
+    }
+    x.putImageData(img, 0, 0);
+    return cv;
+  }
+  const sfBand = (lv, v) => { let b = 0; while (b < lv.length && lv[b] <= v) b++; return b; };
+  const sfBandColors = n => Array.from({ length: n }, (_, b) => NC.RAMP_SURFER(n === 1 ? 0.5 : b / (n - 1)));
+  function sfLines(x, chains, kk, style) {
+    x.lineCap = 'round'; x.lineJoin = 'round';
+    for (const pass of [0, 1]) for (const ch of chains) {
+      const s = style(ch.lv);
+      if (!s || (!pass && !s.halo)) continue;
+      x.beginPath();
+      ch.pts.forEach((p, i) => i ? x.lineTo(p[0] * kk, p[1] * kk) : x.moveTo(p[0] * kk, p[1] * kk));
+      if (ch.closed) x.closePath();
+      x.strokeStyle = pass ? s.c : s.halo; x.lineWidth = pass ? s.w : s.w + 2.5; x.stroke();
+    }
+  }
+  // أرقام على خطوط الكنتور الرئيسية، موازية للخط وغير مقلوبة، ومتباعدة حتى لا تتزاحم
+  function sfLabels(x, chains, pick, kk, R, fmt, paint) {
+    const placed = [], gap = R * 0.34;
+    x.save();
+    x.font = 'bold 19px ' + SF_FONT; x.textAlign = 'center'; x.textBaseline = 'middle'; x.direction = 'ltr';
+    for (const ch of chains) {
+      if (!pick(ch.lv)) continue;
+      const P = ch.pts.map(p => [p[0] * kk, p[1] * kk]), cum = [0];
+      for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+      const len = cum[cum.length - 1], txt = fmt(ch.lv), tw = x.measureText(txt).width + 10;
+      if (len < tw * 2.2) continue;
+      const at = s => {
+        let i = 1;
+        while (i < P.length - 1 && cum[i] < s) i++;
+        const t = (s - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1);
+        return [P[i - 1][0] + (P[i][0] - P[i - 1][0]) * t, P[i - 1][1] + (P[i][1] - P[i - 1][1]) * t];
+      };
+      for (let s = Math.min(len / 2, gap / 2); s < len - tw / 2; s += gap) {
+        const p = at(s);
+        if (p[0] < 34 || p[1] < 20 || p[0] > R - 34 || p[1] > R - 20 || placed.some(o => Math.hypot(o[0] - p[0], o[1] - p[1]) < 95)) continue;
+        const a = at(Math.max(0, s - tw / 2)), b = at(Math.min(len, s + tw / 2));
+        let ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        if (ang > Math.PI / 2) ang -= Math.PI; else if (ang < -Math.PI / 2) ang += Math.PI;
+        placed.push(p);
+        x.save(); x.translate(p[0], p[1]); x.rotate(ang);
+        paint(x, txt, tw, ch.lv, p);
+        x.restore();
+      }
+    }
+    x.restore();
+  }
+  function sfMarker(x, px, py, n, sign) {
+    x.beginPath(); x.arc(px, py, 15, 0, Math.PI * 2);
+    x.fillStyle = '#fff'; x.fill();
+    x.lineWidth = 3; x.strokeStyle = sign > 0 ? '#a0101e' : '#123c96'; x.stroke();
+    x.font = 'bold 17px ' + SF_FONT; x.textAlign = 'center'; x.textBaseline = 'middle'; x.direction = 'ltr';
+    x.fillStyle = '#111'; x.fillText(String(n), px, py + 1);
+  }
+  // مثلثان يغطيان المربع، ولكلٍّ تحويل خطي مطابق لزواياه الثلاث (الخطأ دون متر في مربع 5 كم)
+  function sfTris(nw, ne, sw, se) {
+    return [{ A: NC.gridAffine(nw, ne, sw), clip: [nw, ne, sw] }, { A: NC.gridAffine({ x: ne.x + sw.x - se.x, y: ne.y + sw.y - se.y }, ne, sw), clip: [ne, se, sw] }];
+  }
+  function sfClip(x, pts) {
+    const cx = (pts[0].x + pts[1].x + pts[2].x) / 3, cy = (pts[0].y + pts[1].y + pts[2].y) / 3;
+    x.beginPath();
+    pts.forEach((p, i) => { const dx = p.x - cx, dy = p.y - cy, l = Math.hypot(dx, dy) || 1, X = p.x + dx / l * 0.8, Y = p.y + dy / l * 0.8; if (i) x.lineTo(X, Y); else x.moveTo(X, Y); });
+    x.closePath(); x.clip();
+  }
+  // لوحة الشبكة على الخريطة: إطار Web Mercator يحيط بمربع UTM
+  async function sfOverlay(an, src) {
+    const q = an.sq, z = an.sf.oz || (an.sf.oz = NC.zoomForSide(q.center.lat, q.side * 1.06, 1024, 22));
+    const P = [q.nw, q.ne, q.sw, q.se].map(p => NC.project(p.lat, p.lng, z));
+    const x0 = Math.min(...P.map(p => p.x)), y0 = Math.min(...P.map(p => p.y)), W = Math.ceil(Math.max(...P.map(p => p.x)) - x0), H = Math.ceil(Math.max(...P.map(p => p.y)) - y0);
+    const cv = sfCanvas(W, H), x = cv.getContext('2d'), R = src.width, L0 = P.map(p => ({ x: p.x - x0, y: p.y - y0 }));
+    x.imageSmoothingQuality = 'high';
+    for (const t of sfTris(L0[0], L0[1], L0[2], L0[3])) {
+      const [a, b, c, d, e, f] = t.A.m;
+      x.save(); sfClip(x, t.clip); x.setTransform(a / R, b / R, c / R, d / R, e, f); x.drawImage(src, 0, 0); x.restore();
+    }
+    const nw = NC.unproject(x0, y0, z), se = NC.unproject(x0 + W, y0 + H, z), blob = await sfBlob(cv);
+    sfFree(cv);
+    return { blob, url: URL.createObjectURL(blob), b: { n: nw.lat, w: nw.lng, s: se.lat, e: se.lng } };
+  }
+  // صورة القمر معاد إسقاطها إلى مربع UTM (أساس الخريطة 2)
+  function sfBaseImage(an, R) {
+    const r = an.sf.im;
+    if (!r) return null;
+    const q = an.sq, s = (r.box.x1 - r.box.x0) / r.img.w, src = rgbaCanvas({ w: r.img.w, h: r.img.h, data: r.img.data });
+    const P = [q.nw, q.ne, q.sw, q.se].map(p => { const m = NC.project(p.lat, p.lng, r.z); return { x: m.x - r.box.x0, y: m.y - r.box.y0 }; });
+    const cv = sfCanvas(R, R), x = cv.getContext('2d'), sq = [[{ x: 0, y: 0 }, { x: R, y: 0 }, { x: 0, y: R }], [{ x: R, y: 0 }, { x: R, y: R }, { x: 0, y: R }]];
+    x.imageSmoothingQuality = 'high';
+    sfTris(P[0], P[1], P[2], P[3]).forEach((t, i) => {
+      const [ia, ib, ic, id, ie, iff] = t.A.inv;
+      x.save(); sfClip(x, sq[i]); x.setTransform(R * ia * s, R * ib * s, R * ic * s, R * id * s, R * ie, R * iff); x.drawImage(src, 0, 0); x.restore();
+    });
+    return cv;
+  }
+  function sf3D(an, k, W3, H3) {
+    const S = an.sf, a = S.a, q = an.sq, Z0 = S.Z[S.v], G2 = k === 4 ? Math.min(q.G, 121) : 61, Z = NC.resampleGrid(Z0, q.G, G2);
+    if (a.clip) for (let i = 0; i < Z.length; i++) Z[i] = Math.min(a.hi, Math.max(a.lo, Z[i]));
+    const pr = NC.project3D(Z, G2, { az: SF_VIEWS[S.view].az, tilt: 30, height: a.rel }), bx = pr.box, padL = 120, padR = 20, padY = 34;
+    const sc = Math.min((W3 - padL - padR) / (bx.x1 - bx.x0), (H3 - 2 * padY) / (bx.y1 - bx.y0));
+    const ox = padL + ((W3 - padL - padR) - (bx.x1 - bx.x0) * sc) / 2 - bx.x0 * sc, oy = padY + ((H3 - 2 * padY) - (bx.y1 - bx.y0) * sc) / 2 + bx.y1 * sc;
+    const X = i => ox + pr.sx[i] * sc, Y = i => oy - pr.sy[i] * sc, YB = i => oy - pr.by[i] * sc;
+    const cv = sfCanvas(W3, H3), x = cv.getContext('2d'), rg = (pr.max - pr.min) || 1, cs = 1 / (G2 - 1), zm = v => (v - pr.min) / rg * a.rel;
+    x.fillStyle = '#fff'; x.fillRect(0, 0, W3, H3);
+    x.lineJoin = 'round';
+    const Lx = -0.5, Ly = 0.5, Lz = Math.SQRT1_2;
+    for (const i of pr.cells) {
+      const j = [i, i + 1, i + G2 + 1, i + G2];
+      x.beginPath(); j.forEach((n, t) => t ? x.lineTo(X(n), Y(n)) : x.moveTo(X(n), Y(n))); x.closePath();
+      const avg = (Z[j[0]] + Z[j[1]] + Z[j[2]] + Z[j[3]]) / 4;
+      if (k === 4) {
+        const dzx = (zm(Z[j[1]]) + zm(Z[j[2]]) - zm(Z[j[0]]) - zm(Z[j[3]])) / (2 * cs), dzn = (zm(Z[j[0]]) + zm(Z[j[1]]) - zm(Z[j[2]]) - zm(Z[j[3]])) / (2 * cs);
+        const l = Math.hypot(dzx, dzn, 1), sh = 0.42 + 0.66 * Math.max(0, (-dzx * Lx - dzn * Ly + Lz) / l), c = NC.RAMP_SURFER((avg - pr.min) / rg).map(v => Math.min(255, v * sh));
+        x.fillStyle = x.strokeStyle = rgb(c); x.lineWidth = 0.7; x.fill(); x.stroke();
+      } else {
+        x.fillStyle = '#fff'; x.fill();
+        x.strokeStyle = rgb(NC.RAMP_SURFER((avg - pr.min) / rg).map(v => v * 0.78)); x.lineWidth = 1.1; x.stroke();
+      }
+    }
+    // الجوانب الأمامية من السطح حتى القاعدة
+    for (const e of pr.front) {
+      const nodes = NC.edgeNodes(G2, e);
+      for (let t = 0; t < nodes.length - 1; t++) {
+        const p = nodes[t], r = nodes[t + 1];
+        x.beginPath(); x.moveTo(X(p), Y(p)); x.lineTo(X(r), Y(r)); x.lineTo(X(r), YB(r)); x.lineTo(X(p), YB(p)); x.closePath();
+        x.fillStyle = k === 4 ? '#cfd6de' : '#fff'; x.fill();
+      }
+      x.beginPath(); nodes.forEach((n, t) => t ? x.lineTo(X(n), YB(n)) : x.moveTo(X(n), YB(n)));
+      x.strokeStyle = '#59636e'; x.lineWidth = 1.4; x.stroke();
+      if (k === 5) for (let t = 0; t < nodes.length; t += 5) { const n = nodes[t]; x.beginPath(); x.moveTo(X(n), Y(n)); x.lineTo(X(n), YB(n)); x.strokeStyle = '#9aa4ae'; x.lineWidth = 1; x.stroke(); }
+    }
+    // محور Z رأسي عند الزاوية اليسرى من القاعدة
+    const corners = [0, G2 - 1, (G2 - 1) * G2, G2 * G2 - 1], cL = corners.reduce((m, c) => X(c) < X(m) ? c : m, corners[0]);
+    const ax = X(cL) - 14, top = YB(cL) - a.rel * Math.cos(Math.PI / 6) * sc;
+    x.strokeStyle = '#222'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(ax, YB(cL)); x.lineTo(ax, top); x.stroke();
+    x.font = '18px ' + SF_FONT; x.direction = 'ltr'; x.textAlign = 'right'; x.textBaseline = 'middle'; x.fillStyle = '#222';
+    const tv = NC.niceInterval(rg, 7), dz = sfDec(tv);
+    for (const lv of NC.contourLevels(pr.min, pr.max, tv)) {
+      const yy = YB(cL) - (lv - pr.min) / rg * a.rel * Math.cos(Math.PI / 6) * sc;
+      x.beginPath(); x.moveTo(ax - 8, yy); x.lineTo(ax, yy); x.stroke();
+      x.fillText(sfFmt(lv, dz), ax - 12, yy);
+    }
+    // سهم الشمال على مستوى القاعدة
+    const dir = (SF_VIEWS[S.view].az - 180) * Math.PI / 180, nx = -Math.sin(dir), ny = -Math.cos(dir) * Math.sin(Math.PI / 6), nl = Math.hypot(nx, ny) || 1;
+    const cx = 62, cy = H3 - 70, Lr = 34;
+    x.beginPath(); x.moveTo(cx - nx / nl * Lr, cy - ny / nl * Lr); x.lineTo(cx + nx / nl * Lr, cy + ny / nl * Lr); x.strokeStyle = '#222'; x.lineWidth = 3; x.stroke();
+    const hx = cx + nx / nl * Lr, hy = cy + ny / nl * Lr, ang = Math.atan2(ny, nx);
+    x.beginPath(); x.moveTo(hx + Math.cos(ang) * 12, hy + Math.sin(ang) * 12); x.lineTo(hx + Math.cos(ang + 2.4) * 12, hy + Math.sin(ang + 2.4) * 12); x.lineTo(hx + Math.cos(ang - 2.4) * 12, hy + Math.sin(ang - 2.4) * 12); x.closePath(); x.fillStyle = '#222'; x.fill();
+    x.font = 'bold 20px ' + SF_FONT; x.textAlign = 'center'; x.fillText('N', hx + Math.cos(ang) * 30, hy + Math.sin(ang) * 30);
+    return cv;
+  }
+  function sfAxes(x, T, q, mx, my, MF) {
+    const step = NC.niceInterval(q.side, 6);
+    x.strokeStyle = '#111'; x.lineWidth = 2.2; x.strokeRect(mx, my, MF, MF);
+    x.lineWidth = 1.6; x.beginPath();
+    for (let E = Math.ceil(q.E0 / step - 1e-9) * step; E <= q.E1 + 1e-6; E += step) {
+      const px = mx + (E - q.E0) / q.side * MF;
+      x.moveTo(px, my + MF); x.lineTo(px, my + MF + 12); x.moveTo(px, my); x.lineTo(px, my - 8);
+      T(sfFmt(E, 0), px, my + MF + 38, 20, { al: 'center', c: '#222' });
+    }
+    for (let N = Math.ceil(q.N0 / step - 1e-9) * step; N <= q.N1 + 1e-6; N += step) {
+      const py = my + (q.N1 - N) / q.side * MF;
+      x.moveTo(mx - 12, py); x.lineTo(mx, py); x.moveTo(mx + MF, py); x.lineTo(mx + MF + 8, py);
+      T(sfFmt(N, 0), mx - 18, py + 7, 20, { al: 'right', c: '#222' });
+    }
+    x.strokeStyle = '#111'; x.stroke();
+    T('Easting (m)', mx + MF / 2, my + MF + 76, 21, { al: 'center', b: 1, c: '#3b4654' });
+    x.save(); x.translate(34, my + MF / 2); x.rotate(-Math.PI / 2); T('Northing (m)', 0, 0, 21, { al: 'center', b: 1, c: '#3b4654' }); x.restore();
+  }
+  function sfColorBar(x, T, X, Y, H, sp) {
+    const W = 34;
+    if (sp.kind === 'bands') {
+      const n = sp.cols.length, bh = H / n, every = Math.ceil(sp.lv.length / 15);
+      for (let b = 0; b < n; b++) { x.fillStyle = rgb(sp.cols[b]); x.fillRect(X, Y + H - (b + 1) * bh, W, bh + 0.6); }
+      sp.lv.forEach((l, i) => { if (i % every) return; const yy = Y + H - (i + 1) * bh; x.fillStyle = '#222'; x.fillRect(X + W, yy - 0.8, 9, 1.6); T(sfFmt(l, sp.dec), X + W + 14, yy + 7, 19, { c: '#222' }); });
+    } else {
+      const g = x.createLinearGradient(0, Y + H, 0, Y);
+      for (let i = 0; i <= 24; i++) g.addColorStop(i / 24, rgb(sp.fn(i / 24)));
+      x.fillStyle = g; x.fillRect(X, Y, W, H);
+      const tv = NC.niceInterval(sp.hi - sp.lo, 7), d = sfDec(tv);
+      for (const l of NC.contourLevels(sp.lo, sp.hi, tv)) {
+        const yy = Y + H - (l - sp.lo) / (sp.hi - sp.lo) * H;
+        x.fillStyle = '#222'; x.fillRect(X + W, yy - 0.8, 9, 1.6); T((l > 0 && sp.sign ? '+' : '') + sfFmt(l, d), X + W + 14, yy + 7, 19, { c: '#222' });
+      }
+    }
+    x.strokeStyle = '#333'; x.lineWidth = 1.3; x.strokeRect(X, Y, W, H);
+  }
+  function sfScaleBar(x, T, cx, y, mpp) {
+    const target = 250 * mpp, p = Math.pow(10, Math.floor(Math.log10(target))), f = target / p, len = (f >= 5 ? 5 : f >= 2.5 ? 2.5 : f >= 2 ? 2 : 1) * p, px = len / mpp, x0 = cx - px / 2;
+    for (let i = 0; i < 4; i++) { x.fillStyle = i % 2 ? '#fff' : '#222'; x.fillRect(x0 + i * px / 4, y, px / 4, 12); }
+    x.strokeStyle = '#222'; x.lineWidth = 1.4; x.strokeRect(x0, y, px, 12);
+    T('0', x0, y + 38, 19, { al: 'center', c: '#222' });
+    T(len >= 1000 ? sfFmt(len / 1000, sfDec(len / 1000)) + ' كم' : sfFmt(len, sfDec(len)) + ' م', x0 + px, y + 38, 19, { al: 'center', c: '#222' });
+  }
+  function sfNorth(x, T, cx, cy, gamma) {
+    x.beginPath(); x.moveTo(cx, cy - 46); x.lineTo(cx + 18, cy + 12); x.lineTo(cx, cy); x.closePath(); x.fillStyle = '#111'; x.fill();
+    x.beginPath(); x.moveTo(cx, cy - 46); x.lineTo(cx - 18, cy + 12); x.lineTo(cx, cy); x.closePath(); x.fillStyle = '#fff'; x.fill();
+    x.strokeStyle = '#111'; x.lineWidth = 1.6; x.beginPath(); x.moveTo(cx, cy - 46); x.lineTo(cx + 18, cy + 12); x.lineTo(cx, cy); x.lineTo(cx - 18, cy + 12); x.closePath(); x.stroke();
+    T('N', cx, cy - 56, 24, { al: 'center', b: 1, c: '#111' });
+    T('شمال الشبكة', cx, cy + 42, 17, { al: 'center', rtl: 1, c: '#3b4654' });
+    T('تقارب الشبكة ' + sfIso((gamma > 0 ? '+' : '') + gamma.toFixed(2) + '°'), cx, cy + 66, 16, { al: 'center', rtl: 1, c: '#3b4654' });
+  }
+  function sfSpec(an, k) {
+    const S = an.sf, a = S.a;
+    if (k === 1) return { kind: 'bands', lv: a.lv, cols: a.cols, dec: a.dec };
+    if (k === 6) { const sp = 2.5 * (a.res.sd || 1); return { kind: 'ramp', fn: NC.RAMP_RESID, lo: -sp, hi: sp, sign: true }; }
+    return { kind: 'ramp', fn: k === 3 && S.v === 'dem' ? NC.RAMP_ELEV : NC.RAMP_SURFER, lo: a.lo, hi: a.hi };
+  }
+  function sfSheet(an, k, mapCv, pic) {
+    const S = an.sf, a = S.a, q = an.sq, V = SF_VARS[S.v], meta = SF_LAYERS[k - 1], u = V.unit ? ' ' + V.unit : '', zd = sfZd(an);
+    const cv = sfCanvas(SF_W, 2300), x = cv.getContext('2d'), R0 = SF_W - 60;
+    x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height);
+    const T = (t, X, Y, s, o) => { o = o || {}; x.font = (o.b ? 'bold ' : '') + s + 'px ' + SF_FONT; x.direction = o.rtl ? 'rtl' : 'ltr'; x.textAlign = o.al || (o.rtl ? 'right' : 'left'); x.textBaseline = 'alphabetic'; x.fillStyle = o.c || '#1b2430'; x.fillText(t, X, Y); return x.measureText(t).width; };
+    T('المهندس نرسيس · تحليل Surfer', R0, 62, 24, { rtl: 1, b: 1, c: '#8a6d1f' });
+    T(k + ' · ' + meta.name, R0, 114, 42, { rtl: 1, b: 1, c: '#111' });
+    T('Z: ' + V.title + ' · مربع ' + sideLabel(an.side) + ' · شبكة ' + sfIso(q.G + ' × ' + q.G) + ' عقدة كل ' + sfIso(sfFmt(q.h, sfDec(q.h))) + ' م', R0, 160, 24, { rtl: 1, c: '#3b4654' });
+    T('WGS 84 / UTM ' + q.zone + (q.south ? 'S' : 'N') + ' (EPSG:' + q.epsg + ')    ' + llText(an.center, 5) + '    ' + new Date().toISOString().slice(0, 10), 60, 202, 21, { c: '#5b6675' });
+    x.fillStyle = '#d9dee4'; x.fillRect(60, 222, SF_W - 120, 2);
+    const mx = 170, my = 268, MF = SF_MF, cbX = mx + MF + 52;
+    let y;
+    if (mapCv) {
+      x.drawImage(mapCv, mx, my, MF, MF);
+      sfAxes(x, T, q, mx, my, MF);
+      sfScaleBar(x, T, mx + MF / 2, my + MF + 104, q.side / MF);
+      sfNorth(x, T, cbX + 40, my + MF - 120, a.gamma);
+      y = my + MF + 190;
+    } else {
+      x.drawImage(pic, 40, my - 14);
+      y = my - 14 + pic.height + 44;
+    }
+    T(k === 6 ? 'المتبقي' + u : 'Z' + u, cbX + 17, my + 2, 20, { al: 'center', b: 1, rtl: k === 6 ? 1 : 0, c: '#222' });
+    sfColorBar(x, T, cbX, my + 22, 600, sfSpec(an, k));
+    if (k === 6) { T(V.hi + ' من محيطه', cbX + 17, my + 660, 17, { al: 'center', rtl: 1, c: '#a0101e' }); T(V.lo + ' من محيطه', cbX + 17, my + 686, 17, { al: 'center', rtl: 1, c: '#123c96' }); }
+    const lines = [V.src];
+    if (k === 1 || k === 2) lines.push('الفاصل بين خطوط الكنتور ' + sfIso(sfFmt(a.iv, a.dec)) + u + (a.mj > 1 ? '، والخط الرئيسي المرقّم كل ' + sfIso(sfFmt(a.iv * a.mj, a.dec)) + u : '') + ' · عدد المستويات ' + sfIso(String(a.lv.length)));
+    if (k === 2) lines.push('صورة الأساس: Esri World Imagery، مُعاد إسقاطها إلى مربع UTM');
+    if (k === 3) lines.push('الإضاءة من الشمال الغربي ' + sfIso('(315°)') + ' بارتفاع ' + sfIso('45°') + (S.v === 'dem' ? ' · تضخيم رأسي للظل ' + sfIso('×' + a.zf.toFixed(a.zf < 10 ? 1 : 0)) : ''));
+    if (k === 4 || k === 5) lines.push('منظر متوازٍ من ' + SF_VIEWS[S.view].l + ' بميل ' + sfIso('30°') + (a.ve ? ' · تضخيم رأسي ' + sfIso('×' + a.ve.toFixed(a.ve < 10 ? 1 : 0)) : ' · ارتفاع السطح يمثّل السطوع'));
+    if (k === 6) lines.push('المتبقي = القيمة ناقص الاتجاه الإقليمي (مستوٍ بأقل المربعات ثم تنعيم غاوسي بنصف قطر ' + sfIso(sfFmt(a.sigma * q.h, 0)) + ' م) · حد الشذوذ ' + sfIso('±' + sfFmt(a.res.thr, zd + 1)) + u);
+    lines.push('الأدنى ' + sfIso(sfFmt(a.st.min, zd)) + u + ' · الأعلى ' + sfIso(sfFmt(a.st.max, zd)) + u + ' · المتوسط ' + sfIso(sfFmt(a.st.mean, zd)) + u + ' · الانحراف المعياري ' + sfIso(sfFmt(a.st.sd, zd + 1)) + u);
+    if (a.slope && k !== 6) lines.push('متوسط الانحدار ' + sfIso(a.slope.mean.toFixed(1) + '°') + ' وأقصاه ' + sfIso(a.slope.max.toFixed(0) + '°') + ' · ينحدر عموماً نحو ' + NC.cardinalTo(a.trend.bearing) + ' بنحو ' + sfIso(sfFmt(a.trend.perKm, 0)) + ' م لكل كم');
+    for (const t of lines) { T(t, R0, y, 21, { rtl: 1, c: '#3b4654' }); y += 34; }
+    if (k === 6 && a.zones.length) {
+      y += 10;
+      const cols = [R0, R0 - 70, R0 - 250, R0 - 430, R0 - 640, R0 - 860];
+      ['#', 'النوع', 'الشدة', 'المساحة', 'Easting', 'Northing'].forEach((h, i) => T(h, cols[i], y, 19, { rtl: 1, b: 1, c: '#111' }));
+      y += 10; x.fillStyle = '#c8cfd6'; x.fillRect(cols[5] - 200, y, R0 - cols[5] + 200, 1.5); y += 30;
+      a.zones.slice(0, 10).forEach((z, i) => {
+        T(String(i + 1), cols[0], y, 19, { rtl: 1, c: '#111' });
+        T(z.sign > 0 ? V.hi : V.lo, cols[1], y, 19, { rtl: 1, c: z.sign > 0 ? '#a0101e' : '#123c96' });
+        T(sfIso((z.peak > 0 ? '+' : '') + sfFmt(z.peak, zd + 1)) + u, cols[2], y, 19, { rtl: 1, c: '#222' });
+        T(areaText(z.area), cols[3], y, 19, { rtl: 1, c: '#222' });
+        T(sfFmt(z.E, 0), cols[4], y, 19, { al: 'right', c: '#222' });
+        T(sfFmt(z.N, 0), cols[5], y, 19, { al: 'right', c: '#222' });
+        y += 30;
+      });
+      y += 6;
+    }
+    y += 8;
+    x.fillStyle = '#d9dee4'; x.fillRect(60, y - 22, SF_W - 120, 1.5);
+    y += 12;
+    T('تصف هذه الخريطة سطح الأرض فقط، ولا تكشف ما تحت الأرض.', R0, y, 20, { rtl: 1, b: 1, c: '#8a2a1f' });
+    T('narsis · ' + new Date().toISOString().slice(0, 10), 60, y, 18, { c: '#8a96a3' });
+    y += 34;
+    const out = sfCanvas(SF_W, Math.min(cv.height, y + 10));
+    out.getContext('2d').drawImage(cv, 0, 0);
+    sfFree(cv);
+    return out;
+  }
+  async function sfMake(an, k) {
+    const S = an.sf, a = S.a, q = an.sq, G = q.G, Z = S.Z[S.v], R = SF_MF, kk = R / (G - 1), fmt = lv => sfFmt(lv, a.dec);
+    let mapCv = null, ovCv = null, pic = null;
+    if (k === 1) {
+      const cols = a.cols || (a.cols = sfBandColors(a.lv.length + 1));
+      mapCv = sfRaster(G, R, (gx, gy) => cols[sfBand(a.lv, NC.bilinearAt(Z, G, G, gx, gy))]);
+      const x = mapCv.getContext('2d');
+      sfLines(x, a.chains, kk, lv => a.major(lv) ? { w: 1.8, c: 'rgba(18,18,18,.92)' } : { w: 0.9, c: 'rgba(18,18,18,.5)' });
+      sfLabels(x, a.chains, a.major, kk, R, fmt, (c, t, tw, lv, p) => {
+        c.fillStyle = rgb(cols[sfBand(a.lv, NC.bilinearAt(Z, G, G, p[0] / kk, p[1] / kk))]); c.fillRect(-tw / 2, -12, tw, 24);
+        c.fillStyle = '#111'; c.fillText(t, 0, 1);
+      });
+      ovCv = mapCv;
+    } else if (k === 2) {
+      const lines = sfCanvas(R, R), x = lines.getContext('2d'), lc = lv => rgb(NC.RAMP_SURFER((lv - a.lo) / (a.hi - a.lo)));
+      sfLines(x, a.chains, kk, lv => a.major(lv) ? { w: 2.8, c: lc(lv), halo: 'rgba(0,0,0,.6)' } : { w: 1.5, c: lc(lv), halo: 'rgba(0,0,0,.45)' });
+      sfLabels(x, a.chains, a.major, kk, R, fmt, (c, t, tw) => {
+        c.globalCompositeOperation = 'destination-out'; c.fillRect(-tw / 2, -12, tw, 24); c.globalCompositeOperation = 'source-over';
+        c.lineWidth = 4; c.strokeStyle = 'rgba(0,0,0,.85)'; c.strokeText(t, 0, 1); c.fillStyle = '#fff'; c.fillText(t, 0, 1);
+      });
+      ovCv = lines;
+      const base = sfBaseImage(an, R);
+      mapCv = sfCanvas(R, R);
+      const m = mapCv.getContext('2d');
+      if (base) { m.drawImage(base, 0, 0); sfFree(base); } else { m.fillStyle = '#e9ecef'; m.fillRect(0, 0, R, R); }
+      m.drawImage(lines, 0, 0);
+    } else if (k === 3) {
+      const hs = NC.hillshadeGrid(Z, G, q.h, a.zf), rp = S.v === 'dem' ? NC.RAMP_ELEV : NC.RAMP_SURFER, rg = a.hi - a.lo;
+      mapCv = sfRaster(G, R, (gx, gy) => { const c = rp((NC.bilinearAt(Z, G, G, gx, gy) - a.lo) / rg), f = 0.45 + 0.75 * NC.bilinearAt(hs, G, G, gx, gy); return [c[0] * f, c[1] * f, c[2] * f]; });
+      ovCv = mapCv;
+    } else if (k === 6) {
+      const r = a.res, span = 2.5 * (r.sd || 1);
+      mapCv = sfRaster(G, R, (gx, gy) => NC.RAMP_RESID(0.5 + NC.bilinearAt(r.R, G, G, gx, gy) / (2 * span)));
+      const x = mapCv.getContext('2d');
+      if (r.thr > 0) sfLines(x, NC.chainIsolines(NC.isolines(r.R, G, [-r.thr, r.thr])), kk, lv => ({ w: 1.8, c: lv > 0 ? 'rgba(110,10,20,.95)' : 'rgba(10,40,110,.95)' }));
+      a.zones.forEach((z, i) => sfMarker(x, Math.min(R - 17, Math.max(17, z.x * kk)), Math.min(R - 17, Math.max(17, z.y * kk)), i + 1, z.sign));
+      ovCv = mapCv;
+    } else pic = sf3D(an, k, 1160, 820);
+    const sheet = sfSheet(an, k, mapCv, pic), blob = await sfBlob(sheet);
+    if (!blob) throw new Error('المتصفح لم يُنشئ الصورة');
+    sfFree(sheet);
+    const out = { blob, url: URL.createObjectURL(blob), legend: sfLegend(an, k) };
+    if (ovCv) out.ov = await sfOverlay(an, ovCv);
+    if (pic) { const pb = await sfBlob(pic); if (pb) out.prev = URL.createObjectURL(pb); }
+    sfFree(mapCv); sfFree(ovCv); sfFree(pic);
+    return out;
+  }
+  function sfLegend(an, k) {
+    const S = an.sf, a = S.a, V = SF_VARS[S.v], u = V.unit ? ' ' + V.unit : '', zd = sfZd(an), n = (v, d) => '<span class="ltr">' + sfFmt(v, d == null ? zd : d) + '</span>' + u;
+    const bar = (css, l, r) => '<div dir="ltr"><div class="bar" style="background:' + css + '"></div><div class="barl"><span>' + l + '</span><span>' + r + '</span></div></div>';
+    const grad = fn => gradientCSS(fn);
+    let h = '';
+    if (k === 1) { const c = a.cols, nb = c.length; h += bar('linear-gradient(90deg,' + c.map((col, b) => rgb(col) + ' ' + (b / nb * 100).toFixed(2) + '% ' + ((b + 1) / nb * 100).toFixed(2) + '%').join(',') + ')', (a.clip ? '≤ ' : '') + sfFmt(a.lo, zd), (a.clip ? '≥ ' : '') + sfFmt(a.hi, zd)); }
+    else if (k === 6) h += bar(grad(NC.RAMP_RESID), V.lo + ' من محيطه', V.hi + ' من محيطه');
+    else h += bar(grad(k === 3 && S.v === 'dem' ? NC.RAMP_ELEV : NC.RAMP_SURFER), (a.clip ? '≤ ' : '') + sfFmt(a.lo, zd), (a.clip ? '≥ ' : '') + sfFmt(a.hi, zd));
+    if (k <= 2) h += '<p>الفاصل بين الخطوط ' + n(a.iv, a.dec) + (a.mj > 1 ? '، والرئيسي المرقّم كل ' + n(a.iv * a.mj, a.dec) : '') + ' · ' + a.lv.length + ' مستوى</p>';
+    if (k === 4 || k === 5) h += '<p>منظر من ' + SF_VIEWS[S.view].l + ' بميل 30°' + (a.ve ? ' · تضخيم رأسي <span class="ltr">×' + a.ve.toFixed(a.ve < 10 ? 1 : 0) + '</span>' : ' · ارتفاع السطح يمثّل السطوع') + '</p>';
+    if (k === 6) {
+      h += '<p>' + (S.v === 'dem' ? 'مواضع أعلى أو أخفض من محيطها: تلال صغيرة أو أكوام أو حفر أو منخفضات.' : 'مواضع أفتح أو أغمق من محيطها: صخرة أو ظل أو نبات أو سقف أو تربة مختلفة اللون.') + ' عددها <b>' + a.zones.length + '</b> (حدّها <span class="ltr">±' + sfFmt(a.res.thr, zd + 1) + '</span>' + u + ').</p>';
+      if (a.zones.length) h += '<div class="chips">' + a.zones.slice(0, 8).map((z, i) => '<button class="chip" data-act="sfGo" data-i="' + i + '"><b>' + (i + 1) + '</b> ' + (z.sign > 0 ? V.hi : V.lo) + ' <span class="ltr">' + (z.peak > 0 ? '+' : '') + sfFmt(z.peak, zd + 1) + '</span>' + u + '<small>' + areaText(z.area) + '</small></button>').join('') + '</div>';
+    } else {
+      h += '<p>الأدنى ' + n(a.st.min) + ' · الأعلى ' + n(a.st.max) + ' · المتوسط ' + n(a.st.mean) + ' · الانحراف ' + n(a.st.sd, zd + 1) + '</p>';
+      if (a.slope) h += '<p>متوسط الانحدار <b class="ltr">' + a.slope.mean.toFixed(1) + '°</b> وأقصاه <span class="ltr">' + a.slope.max.toFixed(0) + '°</span>، وينحدر عموماً <b>نحو ' + NC.cardinalTo(a.trend.bearing) + '</b> بنحو ' + n(a.trend.perKm, 0) + ' لكل كم.</p>';
+    }
+    const q = an.sq, row = (l, v) => '<tr><td>' + l + '</td><td><span class="ltr">' + v + '</span></td></tr>';
+    h += '<details class="sfinfo"><summary>معلومات الشبكة</summary><table>' +
+      row('العقد', q.G + ' × ' + q.G) + row('التباعد', sfFmt(q.h, sfDec(q.h)) + ' m') + row('Easting', sfFmt(q.E0, 0) + ' – ' + sfFmt(q.E1, 0)) + row('Northing', sfFmt(q.N0, 0) + ' – ' + sfFmt(q.N1, 0)) +
+      row('Z الأدنى / الأعلى', sfFmt(a.st.min, zd + 1) + ' / ' + sfFmt(a.st.max, zd + 1)) + row('المتوسط / الوسيط', sfFmt(a.st.mean, zd + 1) + ' / ' + sfFmt(a.st.med, zd + 1)) + row('الانحراف المعياري', sfFmt(a.st.sd, zd + 2)) +
+      row('الإسقاط', 'WGS 84 / UTM ' + q.zone + (q.south ? 'S' : 'N') + ' · EPSG:' + q.epsg) + '</table></details>';
+    return h;
+  }
+  function renderSurferPanel() {
+    const an = A, S = an.sf, k = an.cur, meta = SF_LAYERS[k - 1], ly = an.layers[k], fail = an.status.all === 'fail';
+    const strip = SF_LAYERS.map((m, i) => { const kk = i + 1, l = an.layers[kk]; return '<button data-act="sfLayer" data-k="' + kk + '" class="' + (k === kk ? 'on' : '') + (!l && !fail ? ' wait' : '') + '"' + (fail ? ' disabled' : '') + ' aria-pressed="' + (k === kk) + '"><b>' + kk + '</b><span>' + m.short + '</span></button>'; }).join('');
+    const seg = '<div class="seg src" role="radiogroup" aria-label="المتغير Z">' + Object.keys(SF_VARS).map(v => '<button data-act="sfVar" data-v="' + v + '" class="' + (S.v === v ? 'on' : '') + '" role="radio" aria-checked="' + (S.v === v) + '"' + (S.fail[v] || fail ? ' disabled' : '') + '>Z: ' + SF_VARS[v].name + '</button>').join('') + '</div>';
+    let body;
+    if (fail) body = '<p class="legend note">' + esc(S.fail.dem || '') + '<br>' + esc(S.fail.img || '') + '</p>';
+    else if (!ly) body = '<div class="prog"><div class="spin"></div>' + (S.a ? 'جارٍ رسم الخريطة ' + k + '…' : 'جارٍ تحميل البيانات وبناء شبكة ' + an.sq.G + ' × ' + an.sq.G + ' عقدة…') + '</div>';
+    else if (ly.err) body = '<p class="legend note">' + esc(ly.err) + '</p>';
+    else {
+      const other = Object.keys(SF_VARS).find(v => v !== S.v);
+      body = (meta.flat ? '<div class="opac"><span>الشفافية</span><input type="range" min="0" max="100" value="' + Math.round(an.opacity * 100) + '" data-input="opacity" aria-label="شفافية الطبقة"><span class="ltr">' + Math.round(an.opacity * 100) + '%</span></div>' : '') +
+        '<div class="legend">' + (meta.flat ? '<div class="sfhead"><p><b>' + meta.name + '</b>: ' + meta.what + '</p><button class="sfthumb" data-act="sfView" aria-label="عرض صفحة الخريطة كاملة"><img src="' + ly.url + '" alt=""></button></div>'
+          : '<button class="sfprev" data-act="sfView" aria-label="عرض صفحة الخريطة كاملة"><img src="' + ly.prev + '" alt="' + meta.name + '"></button><p><b>' + meta.name + '</b>: ' + meta.what + '</p>') + ly.legend +
+        (k === 4 || k === 5 ? '<div class="chips"><button class="chip" data-act="sfRot"' + (S.ready ? '' : ' disabled') + '>تدوير المنظر 90°<small>إلى ' + SF_VIEWS[(S.view + 1) % SF_VIEWS.length].l + '</small></button></div>' : '') +
+        (S.fail[other] ? '<p class="note">' + esc(S.fail[other]) + '</p>' : '') + '<p class="note">' + SF_VARS[S.v].note + '</p></div>';
+    }
+    const ok = S.ready && !fail;
+    panel.innerHTML = '<div class="ph"><h2>تحليل Surfer ' + sideLabel(an.side) + ' <small class="ltr coords">' + llText(an.center, 5) + '</small><small class="minsub">' + k + ' · ' + meta.short + '</small></h2>' + headBtns() + '<button class="x" data-act="aClose" aria-label="إغلاق التحليل">' + I.close + '</button></div>' +
+      seg + '<div class="strip c3">' + strip + '</div>' + body +
+      '<div class="acts"><button class="btn sm" data-act="sfPng"' + (ly && ly.blob ? '' : ' disabled') + '>حفظ الصورة ' + k + '</button>' +
+      '<button class="btn sm" data-act="sfAll"' + (ok ? '' : ' disabled') + '>حفظ الصور الست</button>' +
+      '<button class="btn sm ghost" data-act="sfZip"' + (ok ? '' : ' disabled') + '>حزمة Surfer (ZIP)</button>' +
+      '<button class="btn sm ghost" data-act="sfKmz"' + (ok ? '' : ' disabled') + '>KMZ</button>' +
+      '<button class="btn sm ghost" data-act="aSave">حفظ كموقع</button><button class="btn sm ghost" data-act="sfHelp">شرح الخرائط</button></div>';
+    panel.hidden = false;
+    panel.classList.toggle('min', panelMin);
+    layout();
+  }
+  async function sfRotate() {
+    const an = A, S = an && an.sf;
+    if (!S || !S.ready) return;
+    const gen = S.gen;
+    S.view = (S.view + 1) % SF_VIEWS.length; S.ready = false;
+    for (const k of [4, 5]) { sfDrop(an.layers[k]); delete an.layers[k]; }
+    renderAnalysisPanel();
+    for (const k of an.cur === 5 ? [5, 4] : [4, 5]) {
+      await tick();
+      if (A !== an || S.gen !== gen) return;
+      let ly;
+      try { ly = await sfMake(an, k); } catch (e) { ly = { err: 'تعذّر رسم هذه الخريطة: ' + ((e && e.message) || e) }; }
+      if (A !== an || S.gen !== gen) { sfDrop(ly); return; }
+      an.layers[k] = ly;
+      renderAnalysisPanel();
+    }
+    S.ready = true;
+    renderAnalysisPanel();
+  }
+  function sfSetVar(v) {
+    const S = A && A.sf;
+    if (!S || !SF_VARS[v] || S.v === v || !S.Z[v]) return;
+    S.v = v; store.set('sfVar', v);
+    sfBuild();
+  }
+  function dlFile(blob, name) {
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+  function sfPng(k) {
+    const an = A, ly = an && an.layers[k];
+    if (ly && ly.blob) saveFile(ly.blob, 'narsis-surfer-' + sfName(an, k).replace('.png', '') + '-' + stamp() + '.png');
+  }
+  async function sfAll() {
+    const an = A;
+    if (!an || !an.sf.ready) return;
+    const files = [];
+    for (let k = 1; k <= 6; k++) { const ly = an.layers[k]; if (ly && ly.blob) files.push(new File([ly.blob], sfName(an, k), { type: 'image/png' })); }
+    if (!files.length) return;
+    if (isIOS) {
+      if (navigator.canShare && navigator.canShare({ files })) {
+        try { await navigator.share({ files, title: 'تحليل Surfer' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+      }
+      const zf = await Promise.all(files.map(async f => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+      return saveFile(new Blob([NC.zipStore(zf)], { type: 'application/zip' }), 'narsis-surfer-images-' + stamp() + '.zip');
+    }
+    for (const f of files) { dlFile(f, f.name); await new Promise(r => setTimeout(r, 450)); }
+    toast('نُزّلت الصور الست (' + files.length + ' ملفات PNG). إن سألك المتصفح عن تنزيل عدة ملفات فاختر «السماح».', 6000);
+  }
+  async function sfZip() {
+    const an = A;
+    if (!an || !an.sf.ready) return;
+    toast('جارٍ تجهيز الحزمة…');
+    const S = an.sf, a = S.a, q = an.sq, G = q.G, Z = S.Z[S.v], V = SF_VARS[S.v], tag = S.v, files = [], zd = sfZd(an);
+    for (let k = 1; k <= 6; k++) { const ly = an.layers[k]; if (ly && ly.blob) files.push({ name: sfName(an, k), data: new Uint8Array(await ly.blob.arrayBuffer()) }); }
+    const prj = enc(NC.utmWKT(q.zone, q.south));
+    files.push({ name: 'surfer/grid-' + tag + '.grd', data: enc(NC.surferGRD(Z, G, q.E0, q.E1, q.N0, q.N1)) }, { name: 'surfer/grid-' + tag + '.prj', data: prj },
+      { name: 'surfer/residual-' + tag + '.grd', data: enc(NC.surferGRD(a.res.R, G, q.E0, q.E1, q.N0, q.N1)) }, { name: 'surfer/residual-' + tag + '.prj', data: prj });
+    const rows = ['easting,northing,lon,lat,z'];
+    for (let j = G - 1; j >= 0; j--) for (let i = 0; i < G; i++) {
+      const E = q.E0 + i * q.h, N = q.N1 - j * q.h, ll = NC.utmInverse(E, N, q.zone, q.south);
+      rows.push(+E.toFixed(3) + ',' + +N.toFixed(3) + ',' + ll.lng.toFixed(7) + ',' + ll.lat.toFixed(7) + ',' + Z[j * G + i].toFixed(3));
+    }
+    files.push({ name: 'surfer/points-' + tag + '.csv', data: enc(rows.join('\n') + '\n') });
+    files.push({ name: 'anomalies.csv', data: enc(['id,type,peak,area_m2,easting,northing,lon,lat'].concat(a.zones.map((z, i) => [i + 1, z.sign > 0 ? 'high' : 'low', z.peak.toFixed(zd + 2), Math.round(z.area), Math.round(z.E), Math.round(z.N), z.ll.lng.toFixed(7), z.ll.lat.toFixed(7)].join(','))).join('\n') + '\n') });
+    const f = (v, d) => sfFmt(v, d);
+    files.push({ name: 'README.txt', data: enc([
+      'المهندس نرسيس — تحليل Surfer',
+      '',
+      'المربع: ' + sideLabel(an.side) + ' حول ' + llText(an.center, 6),
+      'الإسقاط: WGS 84 / UTM zone ' + q.zone + (q.south ? 'S' : 'N') + ' (EPSG:' + q.epsg + ') بالأمتار',
+      'الشبكة: ' + G + ' × ' + G + ' عقدة، التباعد ' + q.h + ' م',
+      'X (Easting): ' + q.E0 + ' – ' + q.E1 + '   Y (Northing): ' + q.N0 + ' – ' + q.N1,
+      'Z: ' + V.title + ' — ' + V.src,
+      'Z الأدنى ' + f(a.st.min, zd + 1) + ' · الأعلى ' + f(a.st.max, zd + 1) + ' · المتوسط ' + f(a.st.mean, zd + 1) + ' · الانحراف المعياري ' + f(a.st.sd, zd + 2),
+      'الفاصل بين خطوط الكنتور: ' + f(a.iv, a.dec),
+      '',
+      'الملفات:',
+      '01 إلى 06 (PNG): الخرائط الست — كنتور ملوّن، كنتور فوق صورة القمر، تضاريس مظللة، سطح ثلاثي الأبعاد، شبكة ثلاثية الأبعاد، خريطة المتبقي.',
+      'surfer/grid-' + tag + '.grd: شبكة Surfer نصية (DSAA)، تفتح في Surfer من Home ثم New Map ثم Contour أو 3D Surface أو Color Relief.',
+      'surfer/residual-' + tag + '.grd: شبكة المتبقي (القيمة ناقص الاتجاه الإقليمي).',
+      'ملفات .prj: تعريف الإسقاط لبرامج GIS.',
+      'surfer/points-' + tag + '.csv: كل العقد بالأعمدة easting,northing,lon,lat,z.',
+      'anomalies.csv: مناطق الشذوذ المرقّمة في الخريطة 6.',
+      '',
+      'تنبيه: هذه الخرائط تصف سطح الأرض فقط (الارتفاع أو سطوع الصورة)، ولا تكشف ما تحت الأرض.',
+      'المصادر: ' + (S.v === 'dem' ? 'نموذج الارتفاع Mapzen Terrarium (AWS Open Data) المبني على SRTM ومصادر أخرى' : 'صورة Esri World Imagery') + '. أُنشئت بتطبيق المهندس نرسيس بتاريخ ' + new Date().toISOString().slice(0, 10) + '.'
+    ].join('\r\n') + '\r\n') });
+    saveFile(new Blob([NC.zipStore(files)], { type: 'application/zip' }), 'narsis-surfer-' + tag + '-' + stamp() + '.zip');
+  }
+  async function sfKmz() {
+    const an = A;
+    if (!an || !an.sf.ready) return;
+    const S = an.sf, V = SF_VARS[S.v], files = [], overlays = [], u = V.unit ? ' ' + V.unit : '';
+    for (const k of [1, 2, 3, 6]) {
+      const ly = an.layers[k];
+      if (!ly || !ly.ov) continue;
+      const name = 'layers/surfer' + k + '.png';
+      files.push({ name, data: new Uint8Array(await ly.ov.blob.arrayBuffer()) });
+      overlays.push({ name: k + ' - ' + SF_LAYERS[k - 1].name, href: name, bounds: ly.ov.b, visible: k === (SF_LAYERS[an.cur - 1].flat ? an.cur : 1), description: SF_LAYERS[k - 1].what + ' ' + V.note });
+    }
+    const placemarks = [{ name: 'مركز التحليل', lat: an.center.lat, lng: an.center.lng, color: 'yellow' }]
+      .concat(S.a.zones.slice(0, 9).map((z, i) => ({ name: 'شذوذ ' + (i + 1) + ' · ' + (z.sign > 0 ? V.hi : V.lo) + ' ' + sfIso((z.peak > 0 ? '+' : '') + sfFmt(z.peak, sfZd(an) + 1)) + u, lat: z.ll.lat, lng: z.ll.lng, color: z.sign > 0 ? 'red' : 'blue' })));
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — تحليل Surfer ' + sideLabel(an.side), description: llText(an.center) + ' · Z: ' + V.title + ' · ' + new Date().toLocaleString('ar'), overlays, placemarks });
+    files.unshift({ name: 'doc.kml', data: enc(kml) });
+    saveFile(kmzBlob(files), 'narsis-surfer-' + stamp() + '.kmz');
+  }
+  function sfViewer(k) {
+    const an = A, ly = an && an.layers[k];
+    if (!ly || !ly.url) return;
+    sfCloseViewer();
+    const el = document.createElement('div');
+    el.id = 'sfv'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', SF_LAYERS[k - 1].name);
+    el.innerHTML = '<div class="v3top"><b>' + k + ' · ' + SF_LAYERS[k - 1].name + '</b><button class="x" data-sv="close" aria-label="إغلاق">' + I.close + '</button></div>' +
+      '<div class="sfvb"><img src="' + ly.url + '" alt="' + SF_LAYERS[k - 1].name + '"></div>' +
+      '<div class="v3bar"><button class="chip" data-sv="prev">السابقة</button><button class="chip" data-sv="next">التالية</button><button class="chip" data-sv="zoom">تكبير</button><button class="chip" data-sv="png">حفظ الصورة</button></div>';
+    document.body.appendChild(el);
+    el.addEventListener('click', e => {
+      const b = e.target.closest('[data-sv]');
+      if (!b) { if (e.target.tagName === 'IMG') el.classList.toggle('zoom'); return; }
+      const c = b.dataset.sv;
+      if (c === 'close') sfCloseViewer();
+      else if (c === 'zoom') el.classList.toggle('zoom');
+      else if (c === 'png') sfPng(k);
+      else {
+        let n = k;
+        for (let t = 0; t < 6; t++) { n = (n + (c === 'next' ? 0 : 4)) % 6 + 1; if (A && A.layers[n] && A.layers[n].url) break; }
+        if (n !== k) { A.cur = n; sfShow(n); sfViewer(n); }
+      }
+    });
+  }
+  function sfCloseViewer() { const el = $('#sfv'); if (el) el.remove(); }
+  function sfHelp() {
+    openSheet(sheetHead('شرح خرائط Surfer') +
+      '<p>يبني التحليل شبكة منتظمة من النقاط على مربع UTM (بالأمتار) لقيمة واحدة <b>Z</b>، ثم يرسم منها ست خرائط كما يفعل برنامج Surfer:</p>' +
+      '<p><b>Z: الارتفاع</b> من نموذج ارتفاع رقمي دقته نحو 30 م، وهو الأنسب للتضاريس والتصريف وتسوية الأرض.<br><b>Z: سطوع الصورة</b> من صورة القمر، ويُظهر اختلاف لون السطح وظلاله في المربعات الصغيرة.</p>' +
+      SF_LAYERS.map((m, i) => '<p><b>' + (i + 1) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
+      '<p><b>الحفظ</b>: «حفظ الصورة» للخريطة المعروضة، و«حفظ الصور الست» لكل الخرائط، و«حزمة Surfer» ملف ZIP فيه الصور مع شبكة <span class="ltr">.grd</span> تفتح في Surfer مباشرة، وملف النقاط CSV، وجدول الشذوذ.</p>' +
+      '<p class="note">هذه الخرائط تصف سطح الأرض فقط. الشذوذ في الخريطة 6 يعني موضعاً أعلى أو أخفض (أو أفتح أو أغمق) من محيطه، ولا يدل على شيء مدفون أو فراغ تحت الأرض.</p>');
+  }
+
   async function runAnalysis(center, side, mode) {
     closeSheet();
     if (M.on) { M.on = false; M.pts = []; measureLayer.clearLayers(); setNav(null); }
@@ -2780,6 +3457,7 @@
     panelMin = false;
     if (mode === 'geo') return runGeo(center, side);
     if (mode === 'studio') return runStudio(center, side);
+    if (mode === 'surfer') return runSurfer(center, side);
     const id = runId;
     const b0 = NC.squareBox(center, side, 19).bounds, rb = [[b0.s, b0.w], [b0.n, b0.e]];
     A = { id, center: { lat: center.lat, lng: center.lng }, side, layers: {}, status: { img: 'wait', dem: 'wait', s2: 'wait' }, err: {}, cur: 1, opacity: store.get('opacity', 0.85), imgBounds: rb, dem: null, s2: null };
@@ -2843,6 +3521,7 @@
   function renderAnalysisPanel() {
     if (!A || panelMode !== 'analysis') return;
     if (A.mode === 'studio') return renderStudioPanel();
+    if (A.mode === 'surfer') return renderSurferPanel();
     const defs = defsOf(A), meta = defs[A.cur - 1], ly = A.layers[A.cur];
     const strip = defs.map((m, i) => {
       const k = i + 1, st = A.status[m.src], ready = !!A.layers[k];
@@ -2954,7 +3633,20 @@
       },
       seaCsv: stSeaCSV,
       stNext: openNextPasses,
-      stUses: openUses
+      stUses: openUses,
+      sfLayer: () => sfShow(+b.dataset.k),
+      sfVar: () => sfSetVar(b.dataset.v),
+      sfView: () => sfViewer(A.cur),
+      sfPng: () => sfPng(A.cur),
+      sfAll, sfZip, sfKmz, sfHelp,
+      sfRot: sfRotate,
+      sfGo: () => {
+        const z = A.sf.a && A.sf.a.zones[+b.dataset.i];
+        if (!z) return;
+        panelMin = true; renderAnalysisPanel();
+        map.setView([z.ll.lat, z.ll.lng], Math.max(map.getZoom(), 17));
+        openContext({ lat: z.ll.lat, lng: z.ll.lng }, 'شذوذ ' + (+b.dataset.i + 1) + ' في تحليل Surfer');
+      }
     };
     if (acts[act]) acts[act]();
   });
@@ -3215,6 +3907,7 @@
       '<li>صور الرادار: Sentinel-1 GRD من برنامج كوبرنيكوس الأوروبي (ESA)، عبر فهرس Microsoft Planetary Computer وخادم بياناته الذي يُسقط الصور على مربعك.</li>' +
       '<li>البحث بالأسماء: Nominatim من OpenStreetMap.</li>' +
       '<li>الأمطار والحرارة في السلسلة الزمنية: أرشيف <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (ترخيص CC BY 4.0)، وهو تقدير من نماذج الطقس للمنطقة لا قياس محطة في أرضك.</li>' +
+      '<li>تحليل Surfer: شبكة على مربع UTM من الارتفاعات أو سطوع صورة Esri، تُحفظ بصيغة Surfer النصية (DSAA) مع ملف .prj. وSurfer علامة تجارية لشركة Golden Software، والتطبيق غير مرتبط بها.</li>' +
       '<li>مكتبة الخرائط: Leaflet.</li></ul>' +
       '<h3 style="font-size:15px">حدود الدقة</h3><p class="muted">GPS الهاتف بين ±3 و±20 م عادة. صور الأقمار قد يكون عمرها سنوات. بيانات الارتفاع للتضاريس العامة فقط، ولا تغني عن رفع مساحي للأعمال الهندسية.</p>');
   }

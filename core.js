@@ -2275,6 +2275,215 @@
       what: 'الماء يعكس موجات الرادار بعيداً كالمرآة فيبدو داكناً جداً. يعمل تحت الغيوم، فيفيد في الفيضانات والسدود.' }
   ];
 
+  /* ---------- تحليل Surfer: شبكة منتظمة وخرائطها القياسية ---------- */
+  /** فاصل كنتور «مقروء» (1 أو 2 أو 2.5 أو 5 مضروبة في قوة للعشرة) يعطي نحو target خطاً */
+  function niceInterval(range, target) {
+    if (!(range > 0) || !isFinite(range)) return 1;
+    const raw = range / (target || 12), p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+  }
+  function contourLevels(lo, hi, iv) {
+    const out = [];
+    if (!(iv > 0)) return out;
+    for (let k = Math.ceil(lo / iv - 1e-9); k * iv <= hi + 1e-9 && out.length < 400; k++) out.push(+(k * iv).toPrecision(12));
+    return out;
+  }
+  /** تنعيم غاوسي منفصل لشبكة W×H يتجاهل القيم المفقودة (NaN) */
+  function gaussBlur(a, W, H, sigma) {
+    if (!(sigma > 0.05)) return Float32Array.from(a);
+    const r = Math.max(1, Math.ceil(sigma * 3)), k = new Float64Array(2 * r + 1);
+    for (let i = -r; i <= r; i++) k[i + r] = Math.exp(-i * i / (2 * sigma * sigma));
+    const tmp = new Float32Array(W * H), out = new Float32Array(W * H);
+    const pass = (src, dst, horiz) => {
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        let s = 0, w = 0;
+        for (let i = -r; i <= r; i++) {
+          const xx = horiz ? x + i : x, yy = horiz ? y : y + i;
+          if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+          const v = src[yy * W + xx];
+          if (!isNaN(v)) { s += v * k[i + r]; w += k[i + r]; }
+        }
+        dst[y * W + x] = w ? s / w : NaN;
+      }
+    };
+    pass(a, tmp, true); pass(tmp, out, false);
+    for (let i = 0; i < a.length; i++) if (isNaN(a[i])) out[i] = NaN;
+    return out;
+  }
+  /** قيمة ثنائية الخطية في شبكة W×H عند إحداثيات كسرية (العقدة i عند i) */
+  function bilinearAt(a, W, H, x, y) {
+    x = clamp(x, 0, W - 1); y = clamp(y, 0, H - 1);
+    const x0 = Math.min(W - 2, Math.floor(x)), y0 = Math.min(H - 2, Math.floor(y)), fx = x - x0, fy = y - y0;
+    const p = y0 * W + x0, a00 = a[p], a10 = a[p + 1], a01 = a[p + W], a11 = a[p + W + 1];
+    return (a00 * (1 - fx) + a10 * fx) * (1 - fy) + (a01 * (1 - fx) + a11 * fx) * fy;
+  }
+  function gridStats(Z) {
+    let n = 0, s = 0, q = 0, lo = Infinity, hi = -Infinity, ilo = -1, ihi = -1;
+    for (let i = 0; i < Z.length; i++) {
+      const v = Z[i];
+      if (isNaN(v)) continue;
+      n++; s += v; q += v * v;
+      if (v < lo) { lo = v; ilo = i; }
+      if (v > hi) { hi = v; ihi = i; }
+    }
+    const mean = n ? s / n : NaN;
+    return { n, mean, sd: n ? Math.sqrt(Math.max(q / n - mean * mean, 0)) : NaN, min: lo, max: hi, imin: ilo, imax: ihi };
+  }
+  /** المتبقي = القيمة ناقص الاتجاه الإقليمي المنعّم (مثل Residuals في Surfer)، والشذوذ ما تجاوز ±k انحراف معياري */
+  // مستوٍ بأقل المربعات z = a + b·x + c·y، يُطرح أولاً حتى لا يصنع الميل العام شذوذاً كاذباً عند الحواف
+  function planeFit(Z, G) {
+    let n = 0, sx = 0, sy = 0, sz = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0;
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const z = Z[y * G + x];
+      if (isNaN(z)) continue;
+      n++; sx += x; sy += y; sz += z; sxx += x * x; syy += y * y; sxy += x * y; sxz += x * z; syz += y * z;
+    }
+    const m = [[n, sx, sy], [sx, sxx, sxy], [sy, sxy, syy]], v = [sz, sxz, syz];
+    const det = M => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+    const D = det(m);
+    if (!n || Math.abs(D) < 1e-12) return { a: n ? sz / n : 0, b: 0, c: 0 };
+    const col = j => m.map((r, i) => r.map((q, k) => k === j ? v[i] : q));
+    return { a: det(col(0)) / D, b: det(col(1)) / D, c: det(col(2)) / D };
+  }
+  function residualGrid(Z, G, sigma, k, minThr) {
+    const P = planeFit(Z, G), Dt = new Float32Array(Z.length);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { const i = y * G + x; Dt[i] = Z[i] - (P.a + P.b * x + P.c * y); }
+    const Tb = gaussBlur(Dt, G, G, sigma), R = new Float32Array(Z.length), T = new Float32Array(Z.length);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { const i = y * G + x; R[i] = Dt[i] - Tb[i]; T[i] = Z[i] - R[i]; }
+    const st = gridStats(R);
+    // حد أدنى حتى لا يصير ضجيج الحساب في سطح مستوٍ «شذوذاً»
+    return { R, T, sd: st.sd, thr: Math.max((k || 1.5) * st.sd, minThr || 0) };
+  }
+  /** مناطق الشذوذ المتصلة: موجبة (أعلى من محيطها) وسالبة (أخفض) مرتبة بالشدة */
+  function anomalyZones(R, G, thr, minCells) {
+    const out = [];
+    if (!(thr > 0)) return out;
+    for (const sign of [1, -1]) {
+      const { comps } = components(p => !isNaN(R[p]) && sign * R[p] > thr, G);
+      for (const c of comps) {
+        if (c.n < (minCells || 4)) continue;
+        let peak = 0, sum = 0;
+        for (const q of c.px) { const v = sign * R[q]; sum += v; if (v > peak) peak = v; }
+        out.push({ sign, x: c.cx, y: c.cy, n: c.n, peak: sign * peak, mean: sign * sum / c.px.length });
+      }
+    }
+    return out.sort((a, b) => Math.abs(b.peak) * Math.sqrt(b.n) - Math.abs(a.peak) * Math.sqrt(a.n));
+  }
+  /** تظليل لشبكة (ضوء من الشمال الغربي 315° بارتفاع 45°)؛ zf تضخيم رأسي */
+  function hillshadeGrid(Z, G, cell, zf) {
+    const out = new Float32Array(G * G), az = rad(315), alt = rad(45), at = (x, y) => Z[clamp(y, 0, G - 1) * G + clamp(x, 0, G - 1)];
+    const lx = Math.sin(az) * Math.cos(alt), ly = Math.cos(az) * Math.cos(alt), lz = Math.sin(alt);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const dzdx = (at(x + 1, y) - at(x - 1, y)) / (2 * cell) * (zf || 1), dzdy = (at(x, y - 1) - at(x, y + 1)) / (2 * cell) * (zf || 1);
+      const nx = -dzdx, ny = -dzdy, nz = 1, l = Math.hypot(nx, ny, nz), v = (nx * lx + ny * ly + nz * lz) / l;
+      out[y * G + x] = isNaN(v) ? NaN : clamp(v, 0, 1);
+    }
+    return out;
+  }
+  /** ملف شبكة Surfer النصي (DSAA). Z مخزّنة من الشمال إلى الجنوب، والملف يبدأ بالصف الجنوبي كما يتوقع Surfer */
+  function surferGRD(Z, G, x0, x1, y0, y1) {
+    const st = gridStats(Z), f = v => isNaN(v) ? '1.70141e+38' : (+v.toPrecision(8)).toString(), lines = ['DSAA', G + ' ' + G, x0 + ' ' + x1, y0 + ' ' + y1, f(st.min) + ' ' + f(st.max)];
+    for (let r = G - 1; r >= 0; r--) {
+      const row = [];
+      for (let c = 0; c < G; c++) row.push(f(Z[r * G + c]));
+      for (let i = 0; i < row.length; i += 10) lines.push(row.slice(i, i + 10).join(' '));
+      lines.push('');
+    }
+    return lines.join('\n');
+  }
+  /** إسقاط متوازٍ لسطح ثلاثي الأبعاد كما في Surfer. az اتجاه الكاميرا من المركز (225 = من الجنوب الغربي)، وtilt ميلها فوق الأفق،
+   *  وheight ارتفاع أعلى نقطة نسبةً إلى عرض القاعدة. يعيد إحداثيات الشاشة لكل عقدة (y للأعلى) والخلايا من الأبعد إلى الأقرب
+   *  والحواف الأمامية التي تُرسم عليها الجوانب */
+  function project3D(Z, G, o) {
+    o = Object.assign({ az: 225, tilt: 30, height: 0.25 }, o || {});
+    const st = gridStats(Z), rg = st.max - st.min || 1, t = rad(o.tilt), dir = rad(o.az - 180);
+    const sd = Math.sin(dir), cd = Math.cos(dir), sT = Math.sin(t), cT = Math.cos(t), kz = o.height / rg * cT;
+    const sx = new Float32Array(G * G), sy = new Float32Array(G * G), by = new Float32Array(G * G), depth = new Float32Array(G * G);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const i = y * G + x, X = x / (G - 1) - 0.5, Y = 0.5 - y / (G - 1), v = Z[i];
+      const d = X * sd + Y * cd;
+      sx[i] = X * cd - Y * sd; by[i] = d * sT; sy[i] = by[i] + (isNaN(v) ? 0 : (v - st.min) * kz); depth[i] = d;
+    }
+    const cells = [];
+    for (let y = 0; y < G - 1; y++) for (let x = 0; x < G - 1; x++) cells.push(y * G + x);
+    const cdp = i => depth[i] + depth[i + 1] + depth[i + G] + depth[i + G + 1];
+    cells.sort((p, q) => cdp(q) - cdp(p));
+    // الحافة أمامية إن كان منتصفها أقرب إلى الكاميرا من المركز
+    const edges = { n: [0.5 * cd, 0], s: [-0.5 * cd, 0], w: [-0.5 * sd, 0], e: [0.5 * sd, 0] }, front = Object.keys(edges).filter(k => edges[k][0] < -1e-6);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < G * G; i++) { x0 = Math.min(x0, sx[i]); x1 = Math.max(x1, sx[i]); y0 = Math.min(y0, by[i], sy[i]); y1 = Math.max(y1, sy[i]); }
+    return { sx, sy, by, cells, front, min: st.min, max: st.max, kz, box: { x0, x1, y0, y1 } };
+  }
+  /** نقاط حافة الشبكة بالترتيب (لرسم الجوانب): n شمالية، s جنوبية، w غربية، e شرقية */
+  function edgeNodes(G, side) {
+    const out = [];
+    for (let k = 0; k < G; k++) out.push(side === 'n' ? k : side === 's' ? (G - 1) * G + k : side === 'w' ? k * G : k * G + G - 1);
+    return out;
+  }
+  /** إعادة أخذ عينات شبكة G×G إلى G2×G2 بالاستيفاء الثنائي (للعرض ثلاثي الأبعاد) */
+  function resampleGrid(Z, G, G2) {
+    const out = new Float32Array(G2 * G2), f = (G - 1) / (G2 - 1);
+    for (let y = 0; y < G2; y++) for (let x = 0; x < G2; x++) out[y * G2 + x] = bilinearAt(Z, G, G, x * f, y * f);
+    return out;
+  }
+  /** يصل قطع خطوط الكنتور المتجاورة في خطوط متصلة لكل مستوى (لوضع الأرقام على الخطوط كما في Surfer) */
+  function chainIsolines(segs) {
+    const byLv = new Map(), out = [];
+    for (const s of segs) { if (!byLv.has(s.lv)) byLv.set(s.lv, []); byLv.get(s.lv).push(s); }
+    const key = (x, y) => x.toFixed(5) + ',' + y.toFixed(5);
+    for (const [lv, list] of byLv) {
+      const ends = new Map(), used = new Uint8Array(list.length);
+      list.forEach((s, i) => { for (const k of [key(s.x1, s.y1), key(s.x2, s.y2)]) { if (!ends.has(k)) ends.set(k, []); ends.get(k).push(i); } });
+      const grow = (pts, atEnd) => {
+        for (;;) {
+          const p = atEnd ? pts[pts.length - 1] : pts[0], cand = ends.get(key(p[0], p[1])) || [];
+          const j = cand.find(c => !used[c]);
+          if (j === undefined) return;
+          used[j] = 1;
+          const s = list[j], q = key(s.x1, s.y1) === key(p[0], p[1]) ? [s.x2, s.y2] : [s.x1, s.y1];
+          if (atEnd) pts.push(q); else pts.unshift(q);
+        }
+      };
+      for (let i = 0; i < list.length; i++) {
+        if (used[i]) continue;
+        used[i] = 1;
+        const pts = [[list[i].x1, list[i].y1], [list[i].x2, list[i].y2]];
+        grow(pts, true); grow(pts, false);
+        const a = pts[0], b = pts[pts.length - 1];
+        out.push({ lv, pts, closed: pts.length > 3 && Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6 });
+      }
+    }
+    return out;
+  }
+  /** مربع UTM حول المركز بضلع side، وزواياه مقرّبة إلى مضاعفات تباعد الشبكة h */
+  function utmSquare(center, side, h) {
+    const u = toUTM(center.lat, center.lng), snap = v => Math.round(v / h) * h;
+    const E0 = snap(u.E - side / 2), N0 = snap(u.N - side / 2), E1 = E0 + side, N1 = N0 + side;
+    const ll = (E, N) => utmInverse(E, N, u.zone, u.south);
+    return { zone: u.zone, band: u.band, south: u.south, epsg: (u.south ? 32700 : 32600) + u.zone, E0, E1, N0, N1, side, h, G: Math.round(side / h) + 1,
+      nw: ll(E0, N1), ne: ll(E1, N1), sw: ll(E0, N0), se: ll(E1, N0), center: ll((E0 + E1) / 2, (N0 + N1) / 2) };
+  }
+  /** تحويل خطي من المربع الوحدي للشبكة (u شرقاً، v جنوباً) إلى إحداثيات أخرى بمعرفة ثلاث زوايا: الشمالية الغربية والشمالية الشرقية والجنوبية الغربية.
+   *  m بصيغة setTransform في Canvas، وinv عكسه */
+  function gridAffine(q0, q1, q2) {
+    const a = q1.x - q0.x, b = q1.y - q0.y, c = q2.x - q0.x, d = q2.y - q0.y, e = q0.x, f = q0.y, det = a * d - b * c;
+    return { m: [a, b, c, d, e, f], inv: [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det],
+      at: (u, v) => ({ x: a * u + c * v + e, y: b * u + d * v + f }) };
+  }
+  /** نص WKT لإسقاط UTM على WGS 84 (ملف .prj يرافق الشبكة) */
+  function utmWKT(zone, south) {
+    return 'PROJCS["WGS_1984_UTM_Zone_' + zone + (south ? 'S' : 'N') + '",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],' +
+      'PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",' + (south ? '10000000.0' : '0.0') + '],PARAMETER["Central_Meridian",' + ((zone - 1) * 6 - 177).toFixed(1) +
+      '],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]';
+  }
+  /** تباعد شبكة «مقروء» يعطي بين 101 و201 عقدة على الضلع */
+  function surferSpacing(side) {
+    const raw = side / 200, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+  }
+  const RAMP_SURFER = ramp([[0, 40, 30, 130], [0.12, 30, 80, 220], [0.25, 20, 150, 240], [0.38, 20, 200, 200], [0.5, 60, 200, 90], [0.62, 170, 220, 40], [0.74, 250, 210, 40], [0.86, 245, 120, 30], [1, 190, 20, 30]]);
+  const RAMP_RESID = ramp([[0, 33, 72, 160], [0.25, 103, 169, 207], [0.5, 247, 247, 247], [0.75, 239, 138, 98], [1, 178, 24, 43]]);
+
   const api = {
     s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
     jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
@@ -2291,6 +2500,8 @@
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
     crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,
     utmInverse, toUTM, utmText, mgrsText, mgrsToLatLng, dmsText, parseGrid, parseHemi, headingFromOrientation, magDeclination,
+    niceInterval, contourLevels, gaussBlur, bilinearAt, gridStats, planeFit, residualGrid, anomalyZones, hillshadeGrid, surferGRD, project3D, edgeNodes, resampleGrid,
+    chainIsolines, utmSquare, gridAffine, utmWKT, surferSpacing, RAMP_SURFER, RAMP_RESID,
     S1_ASIG, S1_COMBOS, S1_INDICES, toDb, parseNpy, s1Sigma0, leeFilter, otsu, waterMap, seaMaskVH, floodChange, components, detectShips, darkSpots, nextPasses
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

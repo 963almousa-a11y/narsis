@@ -173,6 +173,23 @@ header{position:fixed;top:0;inset-inline:0;z-index:20;padding:calc(var(--st) + 8
 .seg.tools button{flex:1;padding:7px 4px;font-size:13.5px}
 .seg.src{display:flex;width:100%;margin:0 0 8px}
 .seg.tools.n5 button{font-size:12.5px;padding:7px 2px}
+.seg.tools.g2{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+.strip.c3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.sfhead{display:flex;gap:12px;align-items:flex-start}
+.sfhead p{flex:1;margin-top:2px}
+.sfthumb{flex:none;width:84px;padding:0;border-radius:8px;overflow:hidden;background:#fff;border:1px solid rgba(255,255,255,.25)}
+.sfthumb img,.sfprev img{display:block;width:100%;height:auto}
+.sfprev{display:block;width:100%;padding:0;margin:2px 0 8px;border-radius:10px;overflow:hidden;background:#fff}
+.sfprev img{max-height:36vh;object-fit:contain}
+.sfinfo{margin:6px 0;font-size:13px;color:var(--muted)}
+.sfinfo summary{cursor:pointer;color:var(--ink)}
+.sfinfo td{padding:2px 0 2px 10px}
+#sfv{position:fixed;inset:0;z-index:55;background:#0f1712;display:flex;flex-direction:column}
+#sfv .v3top{position:static;padding:calc(10px + env(safe-area-inset-top)) 12px 8px}
+#sfv .sfvb{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;background:#fff}
+#sfv .sfvb img{display:block;width:100%;height:auto}
+#sfv.zoom .sfvb img{width:1400px;max-width:none}
+#sfv .v3bar{position:static;margin:8px 12px calc(10px + env(safe-area-inset-bottom))}
 .seg.src button{flex:1;padding:7px 6px;font-size:13.5px}
 .chip.same:not(.on){border-color:rgba(127,182,255,.6)}
 .scenes{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none;margin:4px 0 2px}
@@ -263,7 +280,7 @@ label.f input,label.f textarea{display:block;width:100%;margin-top:4px;border-ra
 <div id="fatal" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=1.9"></script>
-<script src="app.js?v=1.9"></script>
+<script src="core.js?v=2.0"></script>
+<script src="app.js?v=2.0"></script>
 </body>
 </html>
