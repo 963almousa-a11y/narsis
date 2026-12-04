@@ -902,7 +902,190 @@
     return { w: N, h: N, data: out, stats: { mean: cnt ? sum / cnt : NaN, share, clear: cnt / (N * N) } };
   }
 
+  /* ---------- الوضع الجيولوجي (نسب قنوات Sentinel-2) ---------- */
+  // أشهر نسب الاستشعار الجيولوجي بـ Sentinel-2:
+  //   4/2   أكاسيد الحديد (الحديديك)      11/8A  أكاسيد الحديد في الأشعة القصيرة
+  //   11/12 معادن الطين والهيدروكسيل      12-11-2 تركيب ألوان يميّز أنواع الصخور
+  // القناع: 0 صالح، 1 غيوم أو ظلال، 2 بلا بيانات، 3 نبات (NDVI > 0.3)، 4 ماء
+  function s2Geology(b, cal) {
+    const n = b.red.length, R = (v, k) => Math.max(v * cal[k].scale + cal[k].offset, 0.005);
+    const fe = new Float32Array(n), fe2 = new Float32Array(n), clay = new Float32Array(n), ndvi = new Float32Array(n), mask = new Uint8Array(n);
+    const comp = { r: new Float32Array(n), g: new Float32Array(n), b: new Float32Array(n) };
+    let nodata = 0, cloud = 0, veg = 0;
+    for (let i = 0; i < n; i++) {
+      const s = b.scl[i];
+      if (!b.red[i] || !b.blue[i] || !b.swir16[i] || !b.swir22[i] || !b.nir08[i] || s === 0) {
+        mask[i] = 2; nodata++; fe[i] = fe2[i] = clay[i] = ndvi[i] = comp.r[i] = comp.g[i] = comp.b[i] = NaN; continue;
+      }
+      const bl = R(b.blue[i], 'blue'), rd = R(b.red[i], 'red'), n8 = R(b.nir08[i], 'nir08'), s1 = R(b.swir16[i], 'swir16'), s2 = R(b.swir22[i], 'swir22');
+      comp.r[i] = s2; comp.g[i] = s1; comp.b[i] = bl;
+      fe[i] = rd / bl; fe2[i] = s1 / n8; clay[i] = s1 / s2; ndvi[i] = (n8 - rd) / (n8 + rd);
+      if (SCL_BAD.has(s)) { mask[i] = 1; cloud++; }
+      else if (s === 6) mask[i] = 4;
+      else if (ndvi[i] > 0.3) { mask[i] = 3; veg++; }
+    }
+    const valid = n - nodata;
+    return { fe, fe2, clay, ndvi, mask, comp, cloudShare: valid ? cloud / valid : 1, vegShare: valid ? veg / valid : 0, validShare: valid / n };
+  }
+
+  /** متوسط 3×3 يتجاهل الخلايا المقنّعة — للعرض فقط، والتصدير يبقى بالقيم الخام */
+  function nanBlur(v, mask, N) {
+    const out = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const i = y * N + x;
+      if (mask[i]) { out[i] = NaN; continue; }
+      let s = 0, c = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= N || yy >= N) continue;
+        const j = yy * N + xx;
+        if (!mask[j] && !isNaN(v[j])) { s += v[j]; c++; }
+      }
+      out[i] = c ? s / c : NaN;
+    }
+    return out;
+  }
+  const quant = (sorted, q) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))] : NaN;
+  function validSorted(v) {
+    const a = [];
+    for (let i = 0; i < v.length; i++) if (!isNaN(v[i])) a.push(v[i]);
+    return Float32Array.from(a).sort();
+  }
+
+  /** خطوط تساوي لمستويات محددة، تتخطى الخلايا التي فيها قيم مقنّعة */
+  function isolines(E, N, levels) {
+    const segs = [];
+    for (const lv of levels) {
+      for (let y = 0; y < N - 1; y++) for (let x = 0; x < N - 1; x++) {
+        const a = E[y * N + x], b = E[y * N + x + 1], c = E[(y + 1) * N + x + 1], d = E[(y + 1) * N + x];
+        if (isNaN(a) || isNaN(b) || isNaN(c) || isNaN(d)) continue;
+        let idx = 0;
+        if (a >= lv) idx |= 8; if (b >= lv) idx |= 4; if (c >= lv) idx |= 2; if (d >= lv) idx |= 1;
+        if (idx === 0 || idx === 15) continue;
+        const t = (p, q) => (lv - p) / ((q - p) || 1e-9);
+        const top = [x + t(a, b), y], right = [x + 1, y + t(b, c)], bottom = [x + t(d, c), y + 1], left = [x, y + t(a, d)];
+        const add = (p, q) => segs.push({ x1: p[0], y1: p[1], x2: q[0], y2: q[1], lv });
+        switch (idx) {
+          case 1: case 14: add(left, bottom); break;
+          case 2: case 13: add(bottom, right); break;
+          case 3: case 12: add(left, right); break;
+          case 4: case 11: add(top, right); break;
+          case 6: case 9: add(top, bottom); break;
+          case 7: case 8: add(left, top); break;
+          case 5: add(left, top); add(bottom, right); break;
+          case 10: add(top, right); add(left, bottom); break;
+        }
+      }
+    }
+    return segs;
+  }
+
+  const RAMP_RAINBOW = ramp([[0, 38, 40, 160], [0.2, 30, 120, 220], [0.4, 40, 190, 170], [0.55, 110, 200, 70], [0.7, 240, 220, 50], [0.85, 240, 130, 30], [1, 190, 20, 30]]);
+  function paintMask(out, i, m, x, y) {
+    if (m === 2) { out[i + 3] = 0; return; }
+    const h = (x + y) % 6 < 2;
+    const c = m === 1 ? (h ? [90, 90, 90] : [150, 150, 150]) : m === 3 ? (h ? [30, 70, 36] : [62, 110, 64]) : [60, 92, 140];
+    out[i] = c[0]; out[i + 1] = c[1]; out[i + 2] = c[2]; out[i + 3] = 225;
+  }
+
+  /** طبقة نسبة بأسلوب Surfer: تدرّج لوني + خطوط تساوي + خط الشذوذ (المتوسط + 1.5 انحراف معياري) */
+  function layerRatio(vals, mask, N) {
+    const sm = nanBlur(vals, mask, N), s = validSorted(sm);
+    let mean = 0, sd = 0;
+    for (const v of s) mean += v;
+    mean /= s.length || 1;
+    for (const v of s) sd += (v - mean) ** 2;
+    sd = Math.sqrt(sd / (s.length || 1));
+    const lo = quant(s, 0.02), hi = Math.max(quant(s, 0.98), lo + 1e-6), thr = mean + 1.5 * sd;
+    let above = 0;
+    for (const v of s) if (v > thr) above++;
+    const out = new Uint8ClampedArray(N * N * 4);
+    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+      const x = p % N, y = (p / N) | 0;
+      if (mask[p] || isNaN(sm[p])) { paintMask(out, i, mask[p] || 2, x, y); continue; }
+      const c = RAMP_RAINBOW((sm[p] - lo) / (hi - lo));
+      out[i] = c[0]; out[i + 1] = c[1]; out[i + 2] = c[2]; out[i + 3] = 255;
+    }
+    const levels = [0.2, 0.4, 0.6, 0.8].map(q => quant(s, q));
+    return {
+      w: N, h: N, data: out, smooth: sm,
+      segs: s.length ? isolines(sm, N, levels) : [], anomaly: s.length ? isolines(sm, N, [thr]) : [],
+      stats: { mean, sd, thr, lo, hi, share: s.length ? above / s.length : 0, n: s.length, p50: quant(s, 0.5) }
+    };
+  }
+
+  /** تركيب ألوان جيولوجي: أحمر = 12، أخضر = 11، أزرق = 2 (تمديد 2%–98% لكل قناة) */
+  function layerComposite(comp, mask, N) {
+    const chans = [comp.r, comp.g, comp.b].map(a => {
+      const v = [];
+      for (let i = 0; i < a.length; i++) if (mask[i] !== 1 && mask[i] !== 2) v.push(a[i]);
+      const s = Float32Array.from(v).sort();
+      return [quant(s, 0.02), Math.max(quant(s, 0.98), quant(s, 0.02) + 1e-6)];
+    });
+    const out = new Uint8ClampedArray(N * N * 4);
+    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+      const m = mask[p];
+      if (m === 1 || m === 2) { paintMask(out, i, m, p % N, (p / N) | 0); continue; }
+      [comp.r, comp.g, comp.b].forEach((a, k) => { out[i + k] = clamp((a[p] - chans[k][0]) / (chans[k][1] - chans[k][0]), 0, 1) * 255; });
+      out[i + 3] = 255;
+    }
+    return { w: N, h: N, data: out };
+  }
+
+  /** تقاطع المؤشرات: حيث تكون نسبة الطين وإحدى نسبتي الحديد ضمن أعلى 15% في المربع معاً */
+  function layerTargets(fe, fe2, clay, mask, base, N) {
+    const pf = quant(validSorted(fe), 0.85), pf2 = quant(validSorted(fe2), 0.85), pc = quant(validSorted(clay), 0.85);
+    const out = new Uint8ClampedArray(N * N * 4);
+    let both = 0, clayOnly = 0, ironOnly = 0, valid = 0;
+    for (let p = 0, i = 0; p < N * N; p++, i += 4) {
+      const m = mask[p], x = p % N, y = (p / N) | 0;
+      if (m === 1 || m === 2) { paintMask(out, i, m, x, y); continue; }
+      const g = (0.299 * base[i] + 0.587 * base[i + 1] + 0.114 * base[i + 2]) * 0.55;
+      out[i] = out[i + 1] = out[i + 2] = g; out[i + 3] = 255;
+      if (m || isNaN(clay[p])) continue;
+      valid++;
+      const c = clay[p] > pc, f = fe[p] > pf || fe2[p] > pf2;
+      let col = null, a = 0;
+      if (c && f) { both++; col = [225, 35, 35]; a = 1; }
+      else if (c) { clayOnly++; col = [240, 210, 60]; a = 0.6; }
+      else if (f) { ironOnly++; col = [240, 140, 40]; a = 0.6; }
+      if (col) for (let k = 0; k < 3; k++) out[i + k] = g * (1 - a) + col[k] * a;
+    }
+    const d = valid || 1;
+    return { w: N, h: N, data: out, stats: { both: both / d, clayOnly: clayOnly / d, ironOnly: ironOnly / d } };
+  }
+
+  /** تظليل من أربع جهات (0° و45° و90° و135°) حتى لا تختفي خطوط تمتد باتجاه الضوء */
+  function multiHillshade(E, N, cs) {
+    const out = new Float32Array(N * N), at = (x, y) => E[clamp(y, 0, N - 1) * N + clamp(x, 0, N - 1)];
+    const zen = rad(45), azis = [0, 45, 90, 135].map(a => rad((360 - a + 90) % 360));
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const a = at(x - 1, y - 1), b = at(x, y - 1), c = at(x + 1, y - 1), d = at(x - 1, y), f = at(x + 1, y),
+        g = at(x - 1, y + 1), hh = at(x, y + 1), i = at(x + 1, y + 1);
+      const dzdx = ((c + 2 * f + i) - (a + 2 * d + g)) / (8 * cs), dzdy = ((g + 2 * hh + i) - (a + 2 * b + c)) / (8 * cs);
+      const s = Math.atan(Math.hypot(dzdx, dzdy));
+      let asp = Math.atan2(dzdy, -dzdx);
+      if (asp < 0) asp += 2 * Math.PI;
+      let sum = 0;
+      for (const az of azis) sum += clamp(Math.cos(zen) * Math.cos(s) + Math.sin(zen) * Math.sin(s) * Math.cos(az - asp), 0, 1);
+      out[y * N + x] = sum / azis.length;
+    }
+    return out;
+  }
+  /** خطوط التضاريس: حواف التظليل المتعدد، وهي ما يبحث فيه الجيولوجي عن الصدوع المحتملة */
+  function layerLineaments(E, N, cs) {
+    const hs = multiHillshade(E, N, cs), img = { w: N, h: N, data: new Uint8ClampedArray(N * N * 4) };
+    for (let p = 0; p < N * N; p++) { const v = hs[p] * 255; img.data[p * 4] = img.data[p * 4 + 1] = img.data[p * 4 + 2] = v; img.data[p * 4 + 3] = 255; }
+    const e = layerEdges(img);
+    for (let p = 0; p < N * N; p++) {
+      const k = p * 4, g = hs[p] * 120 + 40;
+      e.data[k] = Math.max(e.data[k], g); e.data[k + 1] = Math.max(e.data[k + 1], g * 0.95); e.data[k + 2] = Math.max(e.data[k + 2], g * 0.85);
+    }
+    return e;
+  }
+
   const api = {
+    s2Geology, nanBlur, isolines, layerRatio, layerComposite, layerTargets, multiHillshade, layerLineaments, RAMP_RAINBOW,
     utmForward, utmFromEPSG, openTiff, lzwDecode, decodeTile, readWindow, utmGrid, windowFor, sampleNearest,
     s2Indices, layerIndex, NDVI_CLASSES, NDWI_CLASSES, RAMP_NDVI, RAMP_NDWI, SCL_BAD,
     normDigits, parseLatLng, fmtDistance, fmtArea, fmtInt, cardinal, cardinalTo, cardinalShort,

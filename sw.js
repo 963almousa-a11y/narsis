@@ -1,6 +1,6 @@
 /* المهندس نرسيس — عامل الخدمة: يحفظ التطبيق ليفتح بلا إنترنت.
    عند تعديل أي ملف غيّر رقم الإصدار V حتى تصل التحديثات إلى المستخدمين. */
-const V = 'narsis-v2';
+const V = 'narsis-v3';
 const TILES = 'narsis-tiles';
 const SHELL = ['./', './index.html', './app.js', './core.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png', './favicon.png'];
