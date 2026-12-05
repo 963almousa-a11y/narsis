@@ -181,6 +181,15 @@ header{position:fixed;top:0;inset-inline:0;z-index:20;padding:calc(var(--st) + 8
 .chips.scrollx::-webkit-scrollbar{display:none}
 .chips.scrollx .chip{flex:none}
 .aisel{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:14px;color:var(--muted)}
+.sfz{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:14px;color:var(--muted)}
+.sfz label{font-weight:700;color:var(--gold2);min-width:1.4em}
+.sfz select{flex:1;min-width:0;background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:10px;padding:7px 8px;font-size:14px;color:inherit}
+.sfz .btn{flex:none}
+.sfw{margin:4px 0 6px}
+.sfw summary{cursor:pointer;font-size:13.5px;color:var(--muted)}
+.sfw .opac{margin:6px 0}
+.sfw .opac span:first-child{min-width:7.5em}
+#sheet h4{margin:12px 0 4px;font-size:15px;color:var(--gold2)}
 .aisel select{background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:15px}
 .k i.look{width:12px;height:12px;border-radius:3px;outline:1px solid rgba(255,255,255,.5)}
 .aimk{width:22px;height:22px;border-radius:50%;background:#fff;border:2px solid #bd0026;color:#111;font:bold 12px/18px system-ui,sans-serif;text-align:center}
@@ -300,10 +309,11 @@ label.f input,label.f textarea{display:block;width:100%;margin-top:4px;border-ra
 <div id="toast" role="status" hidden></div>
 <svg id="crosshair" viewBox="0 0 36 36" hidden aria-hidden="true"><path d="M18 2v12M18 22v12M2 18h12M22 18h12" stroke="#f2d68e" stroke-width="2.5" stroke-linecap="round"/><circle cx="18" cy="18" r="3" fill="#f2d68e"/></svg>
 <input type="file" id="fileIn" accept=".kmz,.kml,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml" hidden>
+<input type="file" id="sfFile" accept=".csv,.txt,.xyz,.dat,text/csv,text/plain" hidden>
 <div id="fatal" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=2.1.1"></script>
-<script src="app.js?v=2.1.1"></script>
+<script src="core.js?v=2.2"></script>
+<script src="app.js?v=2.2"></script>
 </body>
 </html>

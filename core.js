@@ -2745,9 +2745,10 @@
       const { comps } = components(p => !isNaN(R[p]) && sign * R[p] > thr, G);
       for (const c of comps) {
         if (c.n < (minCells || 4)) continue;
-        let peak = 0, sum = 0;
-        for (const q of c.px) { const v = sign * R[q]; sum += v; if (v > peak) peak = v; }
-        out.push({ sign, x: c.cx, y: c.cy, n: c.n, peak: sign * peak, mean: sign * sum / c.px.length });
+        let peak = 0, sum = 0, pi = c.px[0];
+        for (const q of c.px) { const v = sign * R[q]; sum += v; if (v > peak) { peak = v; pi = q; } }
+        // px وpy موضع الذروة داخل المنطقة (مركز الثقل قد يقع خارج منطقة على شكل L)
+        out.push({ sign, x: c.cx, y: c.cy, px: pi % G, py: (pi / G) | 0, n: c.n, peak: sign * peak, mean: sign * sum / c.px.length });
       }
     }
     return out.sort((a, b) => Math.abs(b.peak) * Math.sqrt(b.n) - Math.abs(a.peak) * Math.sqrt(a.n));
@@ -2840,6 +2841,7 @@
   }
   /** مربع UTM حول المركز بضلع side، وزواياه مقرّبة إلى مضاعفات تباعد الشبكة h */
   function utmSquare(center, side, h) {
+    side = +(Math.max(1, Math.round(side / h)) * h).toFixed(9);
     const u = toUTM(center.lat, center.lng), snap = v => Math.round(v / h) * h;
     const E0 = snap(u.E - side / 2), N0 = snap(u.N - side / 2), E1 = E0 + side, N1 = N0 + side;
     const ll = (E, N) => utmInverse(E, N, u.zone, u.south);
@@ -2867,6 +2869,240 @@
   const RAMP_SURFER = ramp([[0, 40, 30, 130], [0.12, 30, 80, 220], [0.25, 20, 150, 240], [0.38, 20, 200, 200], [0.5, 60, 200, 90], [0.62, 170, 220, 40], [0.74, 250, 210, 40], [0.86, 245, 120, 30], [1, 190, 20, 30]]);
   const RAMP_RESID = ramp([[0, 33, 72, 160], [0.25, 103, 169, 207], [0.5, 247, 247, 247], [0.75, 239, 138, 98], [1, 178, 24, 43]]);
 
+  /* ---------- v2.2 تحليل Surfer: متغيرات المعادلات والطبقات الست ---------- */
+  /** TPI مؤشر الموضع الطبوغرافي: قيمة العقدة ناقص متوسط جوارها المربع بنصف قطر r عقدة (بلا العقدة نفسها) */
+  function tpiGrid(Z, G, r) {
+    const W = G + 1, S = new Float64Array(W * W), C = new Float64Array(W * W), out = new Float32Array(G * G);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const v = Z[y * G + x], ok = !isNaN(v), i = (y + 1) * W + x + 1;
+      S[i] = (ok ? v : 0) + S[i - 1] + S[i - W] - S[i - W - 1];
+      C[i] = (ok ? 1 : 0) + C[i - 1] + C[i - W] - C[i - W - 1];
+    }
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const v = Z[y * G + x];
+      if (isNaN(v)) { out[y * G + x] = NaN; continue; }
+      const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(G, x + r + 1), y1 = Math.min(G, y + r + 1);
+      const s = S[y1 * W + x1] - S[y0 * W + x1] - S[y1 * W + x0] + S[y0 * W + x0] - v;
+      const n = C[y1 * W + x1] - C[y0 * W + x1] - C[y1 * W + x0] + C[y0 * W + x0] - 1;
+      out[y * G + x] = n > 0 ? v - s / n : 0;
+    }
+    return out;
+  }
+  /** شدة الحافة بمرشح سوبل: فرق القيمة لكل عقدة */
+  function sobelGrid(Z, G) {
+    const out = new Float32Array(G * G), at = (x, y) => Z[clamp(y, 0, G - 1) * G + clamp(x, 0, G - 1)];
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const a = at(x - 1, y - 1), b = at(x, y - 1), c = at(x + 1, y - 1), d = at(x - 1, y), f = at(x + 1, y), g = at(x - 1, y + 1), h = at(x, y + 1), i = at(x + 1, y + 1);
+      out[y * G + x] = Math.hypot((c + 2 * f + i) - (a + 2 * d + g), (g + 2 * h + i) - (a + 2 * b + c)) / 8;
+    }
+    return out;
+  }
+  /** الشرائح ps (بين 0 و1) من القيم الصالحة */
+  function quantileOf(Z, ps) {
+    const s = validSorted(Z);
+    return ps.map(p => s.length ? s[Math.min(s.length - 1, Math.max(0, Math.round(p * (s.length - 1))))] : NaN);
+  }
+  /** استيفاء ثنائي يتجاهل الزوايا الفارغة (NaN) ويوزّن الصالحة فقط */
+  function bilinearNaN(a, W, H, x, y) {
+    x = clamp(x, 0, W - 1); y = clamp(y, 0, H - 1);
+    const x0 = Math.min(W - 2, Math.floor(x)), y0 = Math.min(H - 2, Math.floor(y)), fx = x - x0, fy = y - y0, p = y0 * W + x0;
+    const v = [a[p], a[p + 1], a[p + W], a[p + W + 1]], w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
+    let s = 0, sw = 0;
+    for (let k = 0; k < 4; k++) if (!isNaN(v[k])) { s += v[k] * w[k]; sw += w[k]; }
+    return sw > 1e-9 ? s / sw : NaN;
+  }
+  /** ملء الفجوات (غيوم أو بلا بيانات) من الحواف إلى الداخل بمتوسط الجيران الصالحين */
+  function fillGaps(Z, G) {
+    let cur = Float32Array.from(Z), filled = 0;
+    for (let it = 0; it < 4 * G; it++) {
+      const nx = Float32Array.from(cur);
+      let any = false;
+      for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+        const i = y * G + x;
+        if (!isNaN(cur[i])) continue;
+        let s = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if ((!dx && !dy) || xx < 0 || yy < 0 || xx >= G || yy >= G) continue;
+          const v = cur[yy * G + xx];
+          if (!isNaN(v)) { s += v; n++; }
+        }
+        if (n) { nx[i] = s / n; filled++; any = true; }
+      }
+      cur = nx;
+      if (!any) break;
+    }
+    return { Z: cur, filled };
+  }
+  /** مؤشرات Sentinel-2 من الانعكاسية السطحية L2A حيث ρ = DN × scale + offset */
+  const S2_SURFER = {
+    ndvi: r => (r.nir - r.red) / (r.nir + r.red),
+    ndwi: r => (r.nir - r.swir16) / (r.nir + r.swir16),
+    bsi: r => ((r.swir16 + r.red) - (r.nir + r.blue)) / ((r.swir16 + r.red) + (r.nir + r.blue)),
+    clay: r => r.swir16 / r.swir22,
+    iron: r => r.red / r.blue
+  };
+  const S2_SURFER_KEYS = ['blue', 'green', 'red', 'nir', 'swir16', 'swir22'];
+  function s2SurferIndices(b, cal) {
+    const n = b.scl.length, out = {}, r = {}, ids = Object.keys(S2_SURFER);
+    for (const k of ids) out[k] = new Float32Array(n);
+    let nod = 0, cloud = 0;
+    for (let i = 0; i < n; i++) {
+      let bad = !b.scl[i];
+      if (!bad) for (const k of S2_SURFER_KEYS) {
+        const dn = b[k] ? b[k][i] : 0, c = cal[k] || { scale: 1e-4, offset: 0 };
+        if (!dn) { bad = true; break; }
+        r[k] = Math.max(dn * c.scale + c.offset, 1e-4);
+      }
+      const cl = !bad && SCL_BAD.has(b.scl[i]);
+      if (bad) nod++; else if (cl) cloud++;
+      for (const k of ids) { const v = bad || cl ? NaN : S2_SURFER[k](r); out[k][i] = Number.isFinite(v) ? v : NaN; }
+    }
+    const valid = n - nod;
+    return Object.assign(out, { cloudShare: valid ? cloud / valid : 1, validShare: valid / n });
+  }
+  /** مؤشر الأحمر من صورة RGB: (R − G) ÷ (R + G)؛ النبات سالب، والتربة الحمراء والصخور والأسطح الطينية موجبة */
+  function rednessRGBA(d, n) {
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const r = d[4 * i], g = d[4 * i + 1]; out[i] = (r - g) / (r + g + 1); }
+    return out;
+  }
+  /** قناع مناطق الشذوذ المقبولة (بنفس شروط anomalyZones): 1 أعلى من المحيط، −1 أخفض، 0 غير ذلك */
+  function anomalyMask(R, G, thr, minCells) {
+    const M = new Int8Array(G * G);
+    if (!(thr > 0)) return M;
+    for (const sign of [1, -1]) {
+      const { lab, comps } = components(p => !isNaN(R[p]) && sign * R[p] > thr, G);
+      for (let p = 0; p < G * G; p++) if (lab[p] && comps[lab[p] - 1].n >= (minCells || 4)) M[p] = sign;
+    }
+    return M;
+  }
+  /** مؤشر الأولوية المركب: P = Σ wₖ·Ĩₖ ÷ Σ wₖ، وكل Ĩ طبقة مطبّعة إلى [0، 1]؛ الطبقة الفارغة في خلية تُستبعد منها */
+  function compositeIndex(parts, n) {
+    const P = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      let s = 0, sw = 0;
+      for (const p of parts) {
+        if (!(p.w > 0)) continue;
+        const v = p.I[i];
+        if (isNaN(v)) continue;
+        s += p.w * v; sw += p.w;
+      }
+      P[i] = sw > 0 ? s / sw : NaN;
+    }
+    return P;
+  }
+  /** تطبيع القيمة المطلقة: min(|a|, max) ÷ max */
+  function normAbs(A, max) { return Float32Array.from(A, v => isNaN(v) ? NaN : Math.min(Math.abs(v), max) / max); }
+  /** درجة معيارية على كامل المنطقة: (a − μ) ÷ σ */
+  function zGlobal(A) {
+    const st = gridStats(A), sd = st.sd > 0 ? st.sd : 1;
+    return Float32Array.from(A, v => isNaN(v) ? NaN : (v - st.mean) / sd);
+  }
+  /** التباين الطيفي للمؤشر المركب: min(|NDVI − 0.25| + |NDWI|، 1) */
+  function specContrast(ndvi, ndwi) {
+    return Float32Array.from(ndvi, (v, i) => isNaN(v) || isNaN(ndwi[i]) ? NaN : Math.min(Math.abs(v - 0.25) + Math.abs(ndwi[i]), 1));
+  }
+  /** درجة الشذوذ المعيارية المحلية: Z = (V − μ_local) ÷ σ_local. يُطرح المستوي العام أولاً، ثم μ_local متوسط نافذة مربعة
+   *  نصف قطرها r عقدة، وσ_local الانحراف النموذجي للفروق المحلية (1.4826 × الوسيط المطلق للانحراف، وبحد أدنى minSd).
+   *  القسمة على انحراف نافذة العقدة نفسها كانت ستجعل المعلَم الكبير يضخّم انحراف نافذته فيخفي نفسه، وتضخّم ضجيج السطح المتجانس */
+  function localZ(Z, G, r, minSd) {
+    const W = G + 1, S1 = new Float64Array(W * W), C = new Float64Array(W * W), n = G * G, P = planeFit(Z, G);
+    const plane = (x, y) => P.a + P.b * x + P.c * y, mu = new Float32Array(n), d = new Float32Array(n), z = new Float32Array(n);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const v = Z[y * G + x] - plane(x, y), ok = !isNaN(v), i = (y + 1) * W + x + 1;
+      S1[i] = (ok ? v : 0) + S1[i - 1] + S1[i - W] - S1[i - W - 1];
+      C[i] = (ok ? 1 : 0) + C[i - 1] + C[i - W] - C[i - W - 1];
+    }
+    const box = (A, x0, y0, x1, y1) => A[y1 * W + x1] - A[y0 * W + x1] - A[y1 * W + x0] + A[y0 * W + x0];
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const i = y * G + x;
+      if (isNaN(Z[i])) { mu[i] = d[i] = NaN; continue; }
+      const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(G, x + r + 1), y1 = Math.min(G, y + r + 1);
+      const m = box(S1, x0, y0, x1, y1) / box(C, x0, y0, x1, y1);
+      mu[i] = m + plane(x, y); d[i] = Z[i] - mu[i];
+    }
+    const med = quantileOf(d, [0.5])[0], dev = Float32Array.from(d, v => isNaN(v) ? NaN : Math.abs(v - med));
+    const floor = Math.max(minSd || 0, 1.4826 * (quantileOf(dev, [0.5])[0] || 0), 1e-12);
+    for (let i = 0; i < n; i++) z[i] = isNaN(d[i]) ? NaN : d[i] / floor;
+    return { z, mu, floor };
+  }
+  /** IDW الوزن العكسي للمسافة: Z = Σ wᵢ·zᵢ ÷ Σ wᵢ و wᵢ = 1 ÷ dᵢ^p لأقرب k نقطة. النقاط {x, y, v} بوحدة العقد */
+  function idwGrid(pts, G, p, k) {
+    p = p || 2;
+    const out = new Float32Array(G * G);
+    if (!pts.length) return out.fill(NaN);
+    k = Math.max(1, Math.min(k || 12, pts.length));
+    const B = Math.max(1, Math.min(64, Math.round(Math.sqrt(pts.length / 2)))), cs = (G - 1) / B || 1, bi = v => clamp(Math.floor(v / cs), 0, B - 1);
+    const cells = Array.from({ length: B * B }, () => []);
+    pts.forEach((q, i) => cells[bi(q.y) * B + bi(q.x)].push(i));
+    const dist = new Float64Array(k), idx = new Int32Array(k);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      let m = 0, exact = -1;
+      const cx = bi(x), cy = bi(y);
+      for (let ring = 0; ring <= B && exact < 0; ring++) {
+        if (m === k && (ring - 1) * cs > Math.sqrt(dist[k - 1])) break;
+        for (let by = cy - ring; by <= cy + ring; by++) for (let bx = cx - ring; bx <= cx + ring; bx++) {
+          if (bx < 0 || by < 0 || bx >= B || by >= B || Math.max(Math.abs(bx - cx), Math.abs(by - cy)) !== ring) continue;
+          for (const i of cells[by * B + bx]) {
+            const d2 = (pts[i].x - x) ** 2 + (pts[i].y - y) ** 2;
+            if (d2 < 1e-12) { exact = i; break; }
+            if (m === k && d2 >= dist[k - 1]) continue;
+            let j = m < k ? m++ : k - 1;
+            while (j > 0 && dist[j - 1] > d2) { dist[j] = dist[j - 1]; idx[j] = idx[j - 1]; j--; }
+            dist[j] = d2; idx[j] = i;
+          }
+          if (exact >= 0) break;
+        }
+      }
+      if (exact >= 0) { out[y * G + x] = pts[exact].v; continue; }
+      let s = 0, sw = 0;
+      for (let j = 0; j < m; j++) { const w = 1 / Math.pow(dist[j], p / 2); s += w * pts[idx[j]].v; sw += w; }
+      out[y * G + x] = s / sw;
+    }
+    return out;
+  }
+  /** ملف قراءات ميدانية: «خط العرض، خط الطول، القيمة» أو «Easting، Northing، القيمة»، بترويسة أو بدونها */
+  function parseXYZ(text) {
+    const lines = normDigits(String(text || '')).replace(/^﻿/, '').split(/\r?\n/).map(l => l.trim()).filter(l => l && l[0] !== '#');
+    if (!lines.length) return { pts: [], err: 'الملف فارغ' };
+    const l0 = lines[0], sep = l0.includes('\t') ? '\t' : l0.includes(';') ? ';' : l0.includes(',') ? ',' : /\s+/;
+    const split = l => l.split(sep).map(c => { c = c.trim().replace(/^"|"$/g, ''); return sep === ',' ? c : c.replace(',', '.'); });
+    const isNum = c => c !== '' && Number.isFinite(+c), head = split(l0), hasHead = head.some(c => c && !isNum(c));
+    let a = 0, b = 1, v = 2, kind = null, xy = false;
+    if (hasHead) {
+      const H = head.map(h => h.toLowerCase()), find = res => H.findIndex(h => res.some(r => r.test(h)));
+      const lat = find([/^lat/, /عرض/]), lon = find([/^lon/, /^lng/, /^long/, /طول/]);
+      const e = find([/^east/, /^e$/, /^x$/]), nn = find([/^north/, /^n$/, /^y$/]);
+      const vv = find([/^val/, /^z$/, /^v$/, /read/, /قيمة/, /قراءة/, /^mag/, /^nt$/]);
+      if (lat >= 0 && lon >= 0) { kind = 'll'; a = lat; b = lon; }
+      else if (e >= 0 && nn >= 0) { kind = 'utm'; a = e; b = nn; xy = /^[xy]$/.test(H[e]); }
+      v = vv >= 0 ? vv : [0, 1, 2, 3, 4].find(i => i !== a && i !== b && i < head.length);
+      if (v == null) return { pts: [], err: 'لم أجد عمود القيمة' };
+    }
+    const rows = [];
+    for (let i = hasHead ? 1 : 0; i < lines.length; i++) {
+      const c = split(lines[i]), A = +c[a], Bv = +c[b], V = +c[v];
+      if (c[a] !== '' && c[b] !== '' && c[v] !== '' && Number.isFinite(A) && Number.isFinite(Bv) && Number.isFinite(V)) rows.push([A, Bv, V]);
+    }
+    const skipped = lines.length - (hasHead ? 1 : 0) - rows.length;
+    if (!rows.length) return { pts: [], err: 'لا توجد صفوف رقمية', skipped };
+    const deg = (i, lim) => rows.every(r => Math.abs(r[i]) <= lim);
+    if (!kind || xy) {
+      if (xy && deg(0, 180) && deg(1, 90)) { kind = 'll'; rows.forEach(r => { const t = r[0]; r[0] = r[1]; r[1] = t; }); }
+      else if (!kind && deg(0, 90) && deg(1, 180)) kind = 'll';
+      else if (!kind && deg(0, 180) && deg(1, 90)) { kind = 'll'; rows.forEach(r => { const t = r[0]; r[0] = r[1]; r[1] = t; }); }
+      else kind = 'utm';
+    }
+    return { kind, skipped, pts: rows.map(r => kind === 'll' ? { lat: r[0], lng: r[1], v: r[2] } : { E: r[0], N: r[1], v: r[2] }) };
+  }
+  // ألوان الطبقات الست: المسح الطيفي، والأحمر، والحواف، وخطوط التساوي الخمسة، والذهبي والزمردي للقيم القصوى
+  const RAMP_SCAN = ramp([[0, 0, 0, 0], [0.18, 8, 36, 10], [0.34, 52, 120, 28], [0.5, 164, 217, 50], [0.62, 240, 180, 30], [0.74, 222, 28, 32], [0.86, 255, 70, 60], [0.9, 64, 232, 255], [1, 255, 255, 255]]);
+  const RAMP_HOT = ramp([[0, 0, 0, 0], [0.3, 70, 0, 0], [0.55, 170, 20, 0], [0.75, 240, 90, 10], [0.9, 255, 170, 40], [1, 255, 236, 150]]);
+  const RAMP_EDGE = ramp([[0, 0, 0, 0], [0.25, 6, 40, 14], [0.5, 30, 120, 50], [0.72, 150, 210, 40], [0.86, 255, 230, 40], [1, 80, 240, 255]]);
+  const ISO5 = [[40, 120, 255], [50, 220, 90], [255, 225, 50], [255, 140, 30], [255, 255, 255]];
+  const SF_GOLD = [255, 200, 21], SF_EMERALD = [0, 168, 107];
+
   const api = {
     s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
     jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
@@ -2886,6 +3122,9 @@
     ramp, zstdDecompress, ZsBits, AEF, AEF_LUT, aefWindow, aefPixelLL, aefChunks, aefShardPath, aefIndex, aefPlace, aefDequant, aefMean, aefSimilarity, aefChange, aefKMeans, aefRGB, seededRandom,
     niceInterval, contourLevels, gaussBlur, bilinearAt, gridStats, planeFit, residualGrid, anomalyZones, hillshadeGrid, surferGRD, project3D, edgeNodes, resampleGrid,
     chainIsolines, utmSquare, gridAffine, utmWKT, surferSpacing, RAMP_SURFER, RAMP_RESID,
+    tpiGrid, sobelGrid, quantileOf, bilinearNaN, fillGaps, S2_SURFER, S2_SURFER_KEYS, s2SurferIndices, rednessRGBA, anomalyMask, compositeIndex, idwGrid, parseXYZ,
+    normAbs, zGlobal, specContrast, localZ,
+    RAMP_SCAN, RAMP_HOT, RAMP_EDGE, ISO5, SF_GOLD, SF_EMERALD,
     S1_ASIG, S1_COMBOS, S1_INDICES, toDb, parseNpy, s1Sigma0, leeFilter, otsu, waterMap, seaMaskVH, floodChange, components, detectShips, darkSpots, nextPasses
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
