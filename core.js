@@ -2139,11 +2139,12 @@
     return { labels: lab, counts, valid };
   }
   /** تجميع البكسلات المتصلة (8 جيران) التي تحقق الشرط؛ lab رقم المجموعة لكل بكسل (0 = خارجها) */
-  function components(test, N) {
-    const lab = new Int32Array(N * N), comps = [], stack = new Int32Array(N * N);
-    for (let p = 0; p < N * N; p++) {
+  function components(test, N, H) {
+    H = H || N;
+    const lab = new Int32Array(N * H), comps = [], stack = new Int32Array(N * H);
+    for (let p = 0; p < N * H; p++) {
       if (lab[p] || !test(p)) continue;
-      const id = comps.length + 1, c = { id, n: 0, sx: 0, sy: 0, x0: N, y0: N, x1: -1, y1: -1, px: [] };
+      const id = comps.length + 1, c = { id, n: 0, sx: 0, sy: 0, x0: N, y0: H, x1: -1, y1: -1, px: [] };
       let sp = 0;
       stack[sp++] = p; lab[p] = id;
       while (sp) {
@@ -2153,7 +2154,7 @@
         if (c.px.length < 20000) c.px.push(q);
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
           const xx = x + dx, yy = y + dy;
-          if ((!dx && !dy) || xx < 0 || yy < 0 || xx >= N || yy >= N) continue;
+          if ((!dx && !dy) || xx < 0 || yy < 0 || xx >= N || yy >= H) continue;
           const r2 = yy * N + xx;
           if (!lab[r2] && test(r2)) { lab[r2] = id; stack[sp++] = r2; }
         }
@@ -2274,6 +2275,388 @@
     { id: 'sar_water', abbr: '−VV dB', g: 'sar', name: 'الماء بالرادار', f: '-db(VV)', lo: 8, hi: 26, ramp: 'water', kind: 'db', thr: 3, cls: CLS_SAR_WATER,
       what: 'الماء يعكس موجات الرادار بعيداً كالمرآة فيبدو داكناً جداً. يعمل تحت الغيوم، فيفيد في الفيضانات والسدود.' }
   ];
+
+  /* ---------- فك ضغط Zstandard (RFC 8878) بلا مكتبات: تضمينات AlphaEarth مضغوطة به ---------- */
+  const ZS_LL_BASE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
+  const ZS_LL_BITS = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+  const ZS_ML_BASE = Array.from({ length: 32 }, (_, i) => i + 3).concat([35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539]);
+  const ZS_ML_BITS = new Array(32).fill(0).concat([1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  const ZS_LL_DEF = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1];
+  const ZS_ML_DEF = [1, 4, 3, 2, 2, 2, 2, 2, 2].concat(new Array(37).fill(1), new Array(7).fill(-1));
+  const ZS_OF_DEF = [1, 1, 1, 1, 1, 1, 2, 2, 2].concat(new Array(15).fill(1), new Array(5).fill(-1));
+  const zsErr = m => new Error('zstd: ' + m);
+  // قارئ بتات عكسي: يبدأ من آخر بايت بعد علامة البدء، والقراءة الزائدة بعد البداية أصفار (pos < 0 = تجاوز)
+  function ZsBits(src, start, end) {
+    const last = src[end - 1];
+    if (!last || end <= start) throw zsErr('bitstream');
+    this.s = src; this.b = start; this.pos = (end - 1 - start) * 8 + (31 - Math.clz32(last));
+  }
+  ZsBits.prototype.get = function (p, n) {
+    const s = this.s, i = this.b + (p >> 3);
+    return (((s[i] | (s[i + 1] << 8) | (s[i + 2] << 16) | (s[i + 3] << 24)) >>> (p & 7)) & ((1 << n) - 1)) >>> 0;
+  };
+  ZsBits.prototype.read = function (n) {
+    if (!n) return 0;
+    if (n > 24) { const lo = n - 16, hi = this.read(lo); return hi * 65536 + this.read(16); }
+    this.pos -= n;
+    if (this.pos >= 0) return this.get(this.pos, n);
+    const have = this.pos + n;
+    return have > 0 ? this.get(0, have) << (n - have) : 0;
+  };
+  ZsBits.prototype.peek = function (n) {
+    const p = this.pos - n;
+    if (p >= 0) return this.get(p, n);
+    const have = this.pos;
+    return have > 0 ? this.get(0, have) << (n - have) : 0;
+  };
+  // وصف جدول FSE: يعيد الاحتمالات المعيارية ودقة الجدول وموضع البايت التالي
+  function zsReadFSE(src, pos, maxSym) {
+    let bit = pos * 8;
+    const rd = n => { let v = 0; for (let i = 0; i < n; i++, bit++) v |= ((src[bit >> 3] >> (bit & 7)) & 1) << i; return v; };
+    const al = rd(4) + 5;
+    if (al > 15) throw zsErr('accuracy');
+    let remaining = (1 << al) + 1, threshold = 1 << al, nb = al + 1, sym = 0, prev0 = false;
+    const norm = [];
+    while (remaining > 1 && sym <= maxSym) {
+      if (prev0) {
+        let n0 = sym;
+        for (;;) { const f = rd(2); n0 += f; if (f !== 3) break; }
+        if (n0 > maxSym + 1) throw zsErr('symbols');
+        while (sym < n0) norm[sym++] = 0;
+      }
+      const max = (2 * threshold - 1) - remaining, save = bit, v = rd(nb);
+      let count;
+      if ((v & (threshold - 1)) < max) { count = v & (threshold - 1); bit = save + nb - 1; } else { count = v & (2 * threshold - 1); if (count >= threshold) count -= max; }
+      count--;
+      remaining -= count < 0 ? -count : count;
+      norm[sym++] = count;
+      prev0 = count === 0;
+      while (remaining < threshold) { nb--; threshold >>= 1; }
+    }
+    if (remaining !== 1) throw zsErr('fse table');
+    return { norm, al, pos: (bit + 7) >> 3 };
+  }
+  function zsBuildFSE(norm, al) {
+    const size = 1 << al, sym = new Uint8Array(size), nb = new Uint8Array(size), base = new Uint16Array(size), next = [];
+    let high = size - 1;
+    for (let s = 0; s < norm.length; s++) { if (norm[s] === -1) { sym[high--] = s; next[s] = 1; } else next[s] = norm[s]; }
+    const step = (size >> 1) + (size >> 3) + 3, mask = size - 1;
+    let p = 0;
+    for (let s = 0; s < norm.length; s++) for (let i = 0; i < norm[s]; i++) {
+      sym[p] = s;
+      do p = (p + step) & mask; while (p > high);
+    }
+    for (let u = 0; u < size; u++) {
+      const ns = next[sym[u]]++, bits = al - (31 - Math.clz32(ns));
+      nb[u] = bits; base[u] = (ns << bits) - size;
+    }
+    return { sym, nb, base, al };
+  }
+  const zsRLE = s => ({ sym: Uint8Array.of(s), nb: Uint8Array.of(0), base: Uint16Array.of(0), al: 0 });
+  let ZS_DEF = null;
+  const zsDefaults = () => ZS_DEF || (ZS_DEF = { ll: zsBuildFSE(ZS_LL_DEF, 6), of: zsBuildFSE(ZS_OF_DEF, 5), ml: zsBuildFSE(ZS_ML_DEF, 6) });
+  // أوزان هوفمان: مباشرة بأربع بتات أو مضغوطة بـ FSE بحالتين متناوبتين
+  function zsHuffWeights(src, pos) {
+    const hb = src[pos++];
+    let w;
+    if (hb >= 128) {
+      const n = hb - 127;
+      w = new Uint8Array(n);
+      for (let i = 0; i < n; i++) { const b = src[pos + (i >> 1)]; w[i] = i & 1 ? b & 15 : b >> 4; }
+      pos += (n + 1) >> 1;
+    } else {
+      const end = pos + hb, t = zsReadFSE(src, pos, 255), dt = zsBuildFSE(t.norm, t.al), br = new ZsBits(src, t.pos, end), out = [];
+      let s1 = br.read(dt.al), s2 = br.read(dt.al);
+      for (;;) {
+        out.push(dt.sym[s1]); s1 = dt.base[s1] + br.read(dt.nb[s1]);
+        if (br.pos < 0) { out.push(dt.sym[s2]); break; }
+        out.push(dt.sym[s2]); s2 = dt.base[s2] + br.read(dt.nb[s2]);
+        if (br.pos < 0) { out.push(dt.sym[s1]); break; }
+        if (out.length > 255) throw zsErr('weights');
+      }
+      w = Uint8Array.from(out); pos = end;
+    }
+    return { w, pos };
+  }
+  function zsBuildHuff(w) {
+    let total = 0;
+    for (let i = 0; i < w.length; i++) if (w[i]) total += 1 << (w[i] - 1);
+    const bits = 32 - Math.clz32(total), rest = (1 << bits) - total;
+    if (!total || bits > 11 || (rest & (rest - 1))) throw zsErr('huffman');
+    const n = w.length + 1, W = new Uint8Array(n);
+    W.set(w); W[n - 1] = 32 - Math.clz32(rest);
+    const size = 1 << bits, sym = new Uint8Array(size), nb = new Uint8Array(size), start = new Array(bits + 2).fill(0), cnt = new Array(bits + 2).fill(0);
+    for (let s = 0; s < n; s++) cnt[W[s]]++;
+    for (let r = 1, acc = 0; r <= bits; r++) { start[r] = acc; acc += cnt[r] << (r - 1); }
+    for (let s = 0; s < n; s++) {
+      const x = W[s];
+      if (!x) continue;
+      const len = 1 << (x - 1), st = start[x];
+      sym.fill(s, st, st + len); nb.fill(bits + 1 - x, st, st + len);
+      start[x] += len;
+    }
+    return { sym, nb, bits };
+  }
+  function zsHuffStream(src, a, b, T, out, o, n) {
+    const br = new ZsBits(src, a, b), sym = T.sym, nb = T.nb, bits = T.bits;
+    for (let i = 0; i < n; i++) { const k = br.peek(bits); out[o + i] = sym[k]; br.pos -= nb[k]; }
+  }
+  function zsLiterals(src, p, st) {
+    const b0 = src[p], type = b0 & 3, sf = (b0 >> 2) & 3;
+    if (type < 2) {
+      let size;
+      if (!(sf & 1)) { size = b0 >> 3; p += 1; } else if (sf === 1) { size = (b0 >> 4) + (src[p + 1] << 4); p += 2; } else { size = (b0 >> 4) + (src[p + 1] << 4) + (src[p + 2] << 12); p += 3; }
+      if (type === 0) return { lit: src.subarray(p, p + size), pos: p + size };
+      return { lit: new Uint8Array(size).fill(src[p]), pos: p + 1 };
+    }
+    let regen, comp, streams = 4;
+    if (sf < 2) { const v = b0 | (src[p + 1] << 8) | (src[p + 2] << 16); regen = (v >> 4) & 0x3FF; comp = (v >> 14) & 0x3FF; p += 3; if (sf === 0) streams = 1; }
+    else if (sf === 2) { const v = (b0 | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0; regen = (v >>> 4) & 0x3FFF; comp = (v >>> 18) & 0x3FFF; p += 4; }
+    else { const v = b0 + src[p + 1] * 256 + src[p + 2] * 65536 + src[p + 3] * 16777216 + src[p + 4] * 4294967296; regen = Math.floor(v / 16) % 262144; comp = Math.floor(v / 4194304) % 262144; p += 5; }
+    const end = p + comp;
+    if (type === 2) { const h = zsHuffWeights(src, p); st.huf = zsBuildHuff(h.w); p = h.pos; } else if (!st.huf) throw zsErr('treeless literals');
+    const lit = new Uint8Array(regen);
+    if (streams === 1) zsHuffStream(src, p, end, st.huf, lit, 0, regen);
+    else {
+      const a = p + 6, b = a + (src[p] | (src[p + 1] << 8)), c = b + (src[p + 2] | (src[p + 3] << 8)), d = c + (src[p + 4] | (src[p + 5] << 8)), seg = (regen + 3) >> 2;
+      zsHuffStream(src, a, b, st.huf, lit, 0, seg);
+      zsHuffStream(src, b, c, st.huf, lit, seg, seg);
+      zsHuffStream(src, c, d, st.huf, lit, 2 * seg, seg);
+      zsHuffStream(src, d, end, st.huf, lit, 3 * seg, regen - 3 * seg);
+    }
+    return { lit, pos: end };
+  }
+  function zsSequences(src, p, end, st, lit, W) {
+    let ns = src[p++];
+    if (ns >= 128) { if (ns === 255) { ns = src[p] + (src[p + 1] << 8) + 0x7F00; p += 2; } else ns = ((ns - 128) << 8) + src[p++]; }
+    if (!ns) { W.put(lit, 0, lit.length); return; }
+    const modes = src[p++], D = zsDefaults();
+    const tbl = (mode, key, maxSym) => {
+      if (mode === 0) return D[key];
+      if (mode === 1) return zsRLE(src[p++]);
+      if (mode === 2) { const t = zsReadFSE(src, p, maxSym); p = t.pos; return zsBuildFSE(t.norm, t.al); }
+      if (!st.prev[key]) throw zsErr('repeat table');
+      return st.prev[key];
+    };
+    const LL = st.prev.ll = tbl(modes >> 6, 'll', 35), OF = st.prev.of = tbl((modes >> 4) & 3, 'of', 31), ML = st.prev.ml = tbl((modes >> 2) & 3, 'ml', 52);
+    const br = new ZsBits(src, p, end), rep = st.rep;
+    let sLL = br.read(LL.al), sOF = br.read(OF.al), sML = br.read(ML.al), li = 0;
+    for (let i = 0; i < ns; i++) {
+      const llc = LL.sym[sLL], ofc = OF.sym[sOF], mlc = ML.sym[sML];
+      const ofv = ofc ? 2 ** ofc + br.read(ofc) : 1;
+      const ml = ZS_ML_BASE[mlc] + br.read(ZS_ML_BITS[mlc]), ll = ZS_LL_BASE[llc] + br.read(ZS_LL_BITS[llc]);
+      let off;
+      if (ofv > 3) { off = ofv - 3; rep[2] = rep[1]; rep[1] = rep[0]; rep[0] = off; }
+      else {
+        const idx = ofv - 1 + (ll === 0 ? 1 : 0);
+        if (idx === 0) off = rep[0];
+        else if (idx === 3) { off = rep[0] - 1; rep[2] = rep[1]; rep[1] = rep[0]; rep[0] = off; }
+        else { off = rep[idx]; if (idx === 2) rep[2] = rep[1]; rep[1] = rep[0]; rep[0] = off; }
+      }
+      if (i < ns - 1) {
+        sLL = LL.base[sLL] + br.read(LL.nb[sLL]);
+        sML = ML.base[sML] + br.read(ML.nb[sML]);
+        sOF = OF.base[sOF] + br.read(OF.nb[sOF]);
+      }
+      if (li + ll > lit.length) throw zsErr('literals overrun');
+      W.put(lit, li, ll); li += ll;
+      W.match(off, ml);
+    }
+    W.put(lit, li, lit.length - li);
+  }
+  /** يفك إطارات zstd متتالية؛ hint حجم متوقع حين لا يذكر الإطار حجمه */
+  function zstdDecompress(src, hint) {
+    const parts = [];
+    let p = 0;
+    while (p + 4 <= src.length) {
+      const magic = (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0;
+      p += 4;
+      if ((magic & 0xFFFFFFF0) >>> 0 === 0x184D2A50) { p += 4 + ((src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0); continue; }
+      if (magic !== 0xFD2FB528) throw zsErr('not a zstd frame');
+      const fhd = src[p++], fcsFlag = fhd >> 6, single = (fhd >> 5) & 1, dictLen = [0, 1, 2, 4][fhd & 3];
+      if (fhd & 8) throw zsErr('reserved bit');
+      if (!single) p++;
+      let dict = 0;
+      for (let i = 0; i < dictLen; i++) dict += src[p + i] * 2 ** (8 * i);
+      if (dict) throw zsErr('dictionaries are not supported');
+      p += dictLen;
+      const fl = fcsFlag ? [0, 2, 4, 8][fcsFlag] : single ? 1 : 0;
+      let fcs = -1;
+      if (fl === 1) fcs = src[p];
+      else if (fl === 2) fcs = (src[p] | (src[p + 1] << 8)) + 256;
+      else if (fl === 4) fcs = (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0;
+      else if (fl === 8) fcs = ((src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0) + ((src[p + 4] | (src[p + 5] << 8) | (src[p + 6] << 16) | (src[p + 7] << 24)) >>> 0) * 4294967296;
+      p += fl;
+      const W = {
+        b: new Uint8Array(fcs >= 0 ? fcs : Math.max(hint || 0, 65536)), o: 0,
+        need(n) { if (this.o + n <= this.b.length) return; const nb = new Uint8Array(Math.max(this.o + n, this.b.length * 2)); nb.set(this.b.subarray(0, this.o)); this.b = nb; },
+        put(a, i, n) { if (n <= 0) return; this.need(n); this.b.set(a.subarray(i, i + n), this.o); this.o += n; },
+        match(off, n) {
+          if (off > this.o || off < 1) throw zsErr('bad offset');
+          this.need(n);
+          const b = this.b, s = this.o - off;
+          if (off >= n) b.copyWithin(this.o, s, s + n); else for (let k = 0; k < n; k++) b[this.o + k] = b[s + k];
+          this.o += n;
+        }
+      };
+      const st = { rep: [1, 4, 8], prev: {}, huf: null };
+      for (;;) {
+        const bh = src[p] | (src[p + 1] << 8) | (src[p + 2] << 16), last = bh & 1, type = (bh >> 1) & 3, size = bh >>> 3;
+        p += 3;
+        if (type === 0) { W.put(src, p, size); p += size; }
+        else if (type === 1) { W.need(size); W.b.fill(src[p], W.o, W.o + size); W.o += size; p += 1; }
+        else if (type === 2) { const e = p + size, L = zsLiterals(src, p, st); zsSequences(src, L.pos, e, st, L.lit, W); p = e; }
+        else throw zsErr('reserved block');
+        if (last) break;
+        if (p >= src.length) throw zsErr('truncated');
+      }
+      if (fhd & 4) p += 4;
+      if (fcs >= 0 && W.o !== fcs) throw zsErr('size mismatch');
+      parts.push(W.b.subarray(0, W.o));
+    }
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(parts.reduce((s, x) => s + x.length, 0));
+    let o = 0;
+    for (const x of parts) { out.set(x, o); o += x.length; }
+    return out;
+  }
+
+  /* ---------- تضمينات AlphaEarth من Google Earth AI (فسيفساء Zarr على Source Cooperative) ---------- */
+  // 64 رقماً لكل بكسل 10 م تلخّص صور الأقمار البصرية والرادارية والارتفاع والمناخ لسنة كاملة؛ متجهات طولها 1
+  const AEF = { url: 'https://data.source.coop/tge-labs/aef-mosaic/embeddings', px: 0.00008983111749910169, x0: -180, y0: 83.68570533713473, H: 1859584, W: 4009984, shard: 4096, chunk: 256, nb: 64, first: 2017, last: 2025 };
+  const AEF_LUT = (() => { const t = new Float32Array(256); for (let q = -128; q < 128; q++) t[q & 255] = q === -128 ? NaN : Math.sign(q) * (q / 127.5) ** 2; return t; })();
+  /** نافذة البكسلات التي تقع مراكزها داخل الحدود {n,s,e,w}، مع حدودها الفعلية على حواف البكسلات */
+  function aefWindow(b) {
+    const r0 = Math.max(0, Math.ceil((AEF.y0 - b.n) / AEF.px - 0.5)), r1 = Math.min(AEF.H, Math.floor((AEF.y0 - b.s) / AEF.px - 0.5) + 1);
+    const c0 = Math.max(0, Math.ceil((b.w - AEF.x0) / AEF.px - 0.5)), c1 = Math.min(AEF.W, Math.floor((b.e - AEF.x0) / AEF.px - 0.5) + 1);
+    return { r0, r1, c0, c1, rows: Math.max(0, r1 - r0), cols: Math.max(0, c1 - c0), bounds: { n: AEF.y0 - r0 * AEF.px, s: AEF.y0 - r1 * AEF.px, w: AEF.x0 + c0 * AEF.px, e: AEF.x0 + c1 * AEF.px } };
+  }
+  const aefPixelLL = (win, i) => ({ lat: AEF.y0 - (win.r0 + Math.floor(i / win.cols) + 0.5) * AEF.px, lng: AEF.x0 + (win.c0 + i % win.cols + 0.5) * AEF.px });
+  function aefChunks(win) {
+    const C = AEF.chunk, per = AEF.shard / C, out = [];
+    for (let cy = Math.floor(win.r0 / C); cy <= Math.floor((win.r1 - 1) / C); cy++)
+      for (let cx = Math.floor(win.c0 / C); cx <= Math.floor((win.c1 - 1) / C); cx++)
+        out.push({ cy, cx, sy: Math.floor(cy / per), sx: Math.floor(cx / per), i: (cy % per) * per + (cx % per) });
+    return out;
+  }
+  const aefShardPath = (t, sy, sx) => 'c/' + t + '/0/' + sy + '/' + sx;
+  /** فهرس الشريحة في آخرها: 256 زوجاً (موضع، طول) بأعداد 64 بت، ثم crc32c؛ القيمة القصوى = قطعة غير موجودة */
+  function aefIndex(u8) {
+    const n = (AEF.shard / AEF.chunk) ** 2;
+    if (u8.byteLength < n * 16) throw new Error('فهرس الشريحة ناقص');
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), off = new Float64Array(n), len = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const ol = dv.getUint32(i * 16, true), oh = dv.getUint32(i * 16 + 4, true), nl = dv.getUint32(i * 16 + 8, true), nh = dv.getUint32(i * 16 + 12, true);
+      if (ol === 0xFFFFFFFF && oh === 0xFFFFFFFF) { off[i] = -1; len[i] = 0; } else { off[i] = oh * 4294967296 + ol; len[i] = nh * 4294967296 + nl; }
+    }
+    return { off, len };
+  }
+  /** ينسخ قطعة (64 × 256 × 256 مرتبة حسب القناة) إلى مصفوفة النافذة المرتبة حسب البكسل */
+  function aefPlace(win, E, chunk, cy, cx) {
+    const C = AEF.chunk, plane = C * C, nb = AEF.nb;
+    const ra = Math.max(win.r0, cy * C), rb = Math.min(win.r1, (cy + 1) * C), ca = Math.max(win.c0, cx * C), cb = Math.min(win.c1, (cx + 1) * C);
+    for (let r = ra; r < rb; r++) for (let c = ca; c < cb; c++) {
+      const s = (r - cy * C) * C + (c - cx * C), d = ((r - win.r0) * win.cols + (c - win.c0)) * nb;
+      for (let b = 0; b < nb; b++) E[d + b] = chunk[b * plane + s];
+    }
+  }
+  function aefDequant(E) {
+    const nb = AEF.nb, n = E.length / nb, V = new Float32Array(E.length), ok = new Uint8Array(n);
+    let valid = 0;
+    for (let p = 0; p < n; p++) {
+      if (E[p * nb] === -128) continue;
+      ok[p] = 1; valid++;
+      for (let b = 0; b < nb; b++) V[p * nb + b] = AEF_LUT[E[p * nb + b] & 255];
+    }
+    return { V, ok, n, valid };
+  }
+  /** متوسط متجهات بكسلات مختارة ثم توحيد طوله (مرجع التشابه) */
+  function aefMean(D, idx) {
+    const nb = AEF.nb, m = new Float32Array(nb);
+    let k = 0;
+    for (const p of idx) { if (!D.ok[p]) continue; k++; for (let b = 0; b < nb; b++) m[b] += D.V[p * nb + b]; }
+    if (!k) return null;
+    let l = 0;
+    for (let b = 0; b < nb; b++) l += m[b] * m[b];
+    l = Math.sqrt(l) || 1;
+    for (let b = 0; b < nb; b++) m[b] /= l;
+    return m;
+  }
+  /** التشابه (جيب تمام الزاوية) بين كل بكسل والمرجع: 1 متطابق تماماً */
+  function aefSimilarity(D, ref) {
+    const nb = AEF.nb, out = new Float32Array(D.n).fill(NaN);
+    for (let p = 0; p < D.n; p++) { if (!D.ok[p]) continue; let s = 0; for (let b = 0; b < nb; b++) s += D.V[p * nb + b] * ref[b]; out[p] = s; }
+    return out;
+  }
+  /** التغيّر بين سنتين: 1 - التشابه بين متجهي البكسل نفسه */
+  function aefChange(D1, D2) {
+    const nb = AEF.nb, out = new Float32Array(D1.n).fill(NaN);
+    for (let p = 0; p < D1.n; p++) { if (!D1.ok[p] || !D2.ok[p]) continue; let s = 0; for (let b = 0; b < nb; b++) s += D1.V[p * nb + b] * D2.V[p * nb + b]; out[p] = 1 - s; }
+    return out;
+  }
+  function seededRandom(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
+  /** k-means كروي (بالتشابه الزاوي) على عينة ثم تصنيف كل البكسلات؛ الفئات مرتبة من الأكبر مساحة */
+  function aefKMeans(D, k, o) {
+    o = Object.assign({ sample: 6000, iters: 20, seed: 7 }, o || {});
+    const nb = AEF.nb, rnd = seededRandom(o.seed), valid = [];
+    for (let p = 0; p < D.n; p++) if (D.ok[p]) valid.push(p);
+    if (valid.length < k) return null;
+    const S = valid.length <= o.sample ? valid : Array.from({ length: o.sample }, () => valid[Math.floor(rnd() * valid.length)]);
+    const dot = (p, C, c) => { let s = 0; for (let b = 0; b < nb; b++) s += D.V[p * nb + b] * C[c * nb + b]; return s; };
+    let C = new Float32Array(k * nb);
+    // k-means++ بالمسافة الزاوية 1 - التشابه
+    const first = S[Math.floor(rnd() * S.length)];
+    C.set(D.V.subarray(first * nb, first * nb + nb), 0);
+    const dmin = new Float64Array(S.length).fill(Infinity);
+    for (let c = 1; c < k; c++) {
+      let tot = 0;
+      for (let i = 0; i < S.length; i++) { const d = Math.max(0, 1 - dot(S[i], C, c - 1)); if (d < dmin[i]) dmin[i] = d; tot += dmin[i] * dmin[i]; }
+      let r = rnd() * tot, pick = S[S.length - 1];
+      for (let i = 0; i < S.length; i++) { r -= dmin[i] * dmin[i]; if (r <= 0) { pick = S[i]; break; } }
+      C.set(D.V.subarray(pick * nb, pick * nb + nb), c * nb);
+    }
+    const assign = p => { let best = 0, bv = -Infinity; for (let c = 0; c < k; c++) { const s = dot(p, C, c); if (s > bv) { bv = s; best = c; } } return best; };
+    for (let it = 0; it < o.iters; it++) {
+      const sum = new Float64Array(k * nb), cnt = new Int32Array(k);
+      let moved = false;
+      for (const p of S) { const c = assign(p); cnt[c]++; for (let b = 0; b < nb; b++) sum[c * nb + b] += D.V[p * nb + b]; }
+      const N2 = new Float32Array(k * nb);
+      for (let c = 0; c < k; c++) {
+        let l = 0;
+        for (let b = 0; b < nb; b++) l += sum[c * nb + b] ** 2;
+        l = Math.sqrt(l);
+        for (let b = 0; b < nb; b++) N2[c * nb + b] = l ? sum[c * nb + b] / l : C[c * nb + b];
+        for (let b = 0; b < nb; b++) if (Math.abs(N2[c * nb + b] - C[c * nb + b]) > 1e-5) moved = true;
+      }
+      C = N2;
+      if (!moved) break;
+    }
+    const lab = new Uint8Array(D.n).fill(255), count = new Array(k).fill(0);
+    for (const p of valid) { const c = assign(p); lab[p] = c; count[c]++; }
+    const order = count.map((n, c) => c).sort((a, b) => count[b] - count[a]), rank = new Array(k);
+    order.forEach((c, i) => { rank[c] = i; });
+    for (let p = 0; p < D.n; p++) if (lab[p] !== 255) lab[p] = rank[lab[p]];
+    const cent = new Float32Array(k * nb);
+    order.forEach((c, i) => cent.set(C.subarray(c * nb, c * nb + nb), i * nb));
+    return { lab, cent, count: order.map(c => count[c]), k };
+  }
+  /** صورة بثلاث قنوات من التضمين (مثل A01 وA16 وA09) بشدّ 2% إلى 98% لكل قناة */
+  function aefRGB(D, bands) {
+    const nb = AEF.nb, out = new Uint8ClampedArray(D.n * 4), lo = [], hi = [];
+    bands.forEach((b, j) => {
+      const v = [];
+      for (let p = 0; p < D.n; p += Math.max(1, Math.floor(D.n / 20000))) if (D.ok[p]) v.push(D.V[p * nb + b]);
+      v.sort((x, y) => x - y);
+      lo[j] = v.length ? v[Math.floor(v.length * 0.02)] : -0.2; hi[j] = v.length ? v[Math.floor(v.length * 0.98)] : 0.2;
+      if (hi[j] - lo[j] < 1e-6) hi[j] = lo[j] + 1e-6;
+    });
+    for (let p = 0; p < D.n; p++) {
+      if (!D.ok[p]) continue;
+      for (let j = 0; j < 3; j++) out[p * 4 + j] = (D.V[p * nb + bands[j]] - lo[j]) / (hi[j] - lo[j]) * 255;
+      out[p * 4 + 3] = 255;
+    }
+    return out;
+  }
 
   /* ---------- تحليل Surfer: شبكة منتظمة وخرائطها القياسية ---------- */
   /** فاصل كنتور «مقروء» (1 أو 2 أو 2.5 أو 5 مضروبة في قوة للعشرة) يعطي نحو target خطاً */
@@ -2500,6 +2883,7 @@
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
     crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,
     utmInverse, toUTM, utmText, mgrsText, mgrsToLatLng, dmsText, parseGrid, parseHemi, headingFromOrientation, magDeclination,
+    ramp, zstdDecompress, ZsBits, AEF, AEF_LUT, aefWindow, aefPixelLL, aefChunks, aefShardPath, aefIndex, aefPlace, aefDequant, aefMean, aefSimilarity, aefChange, aefKMeans, aefRGB, seededRandom,
     niceInterval, contourLevels, gaussBlur, bilinearAt, gridStats, planeFit, residualGrid, anomalyZones, hillshadeGrid, surferGRD, project3D, edgeNodes, resampleGrid,
     chainIsolines, utmSquare, gridAffine, utmWKT, surferSpacing, RAMP_SURFER, RAMP_RESID,
     S1_ASIG, S1_COMBOS, S1_INDICES, toDb, parseNpy, s1Sigma0, leeFilter, otsu, waterMap, seaMaskVH, floodChange, components, detectShips, darkSpots, nextPasses

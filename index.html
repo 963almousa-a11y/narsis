@@ -174,6 +174,27 @@ header{position:fixed;top:0;inset-inline:0;z-index:20;padding:calc(var(--st) + 8
 .seg.src{display:flex;width:100%;margin:0 0 8px}
 .seg.tools.n5 button{font-size:12.5px;padding:7px 2px}
 .seg.tools.g2{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+.seg.tools.g2 button:last-child:nth-child(odd){grid-column:1/-1}
+.chips.scrollx{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.chips.scrollx::-webkit-scrollbar{display:none}
+.chips.scrollx .chip{flex:none}
+.aisel{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:14px;color:var(--muted)}
+.aisel select{background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:15px}
+.k i.look{width:12px;height:12px;border-radius:3px;outline:1px solid rgba(255,255,255,.5)}
+.aimk{width:22px;height:22px;border-radius:50%;background:#fff;border:2px solid #bd0026;color:#111;font:bold 12px/18px system-ui,sans-serif;text-align:center}
+.eecode{max-height:34vh;overflow:auto;background:#08130d;border:1px solid var(--line);border-radius:12px;padding:10px;font-size:11.5px;line-height:1.5;white-space:pre;direction:ltr;text-align:left}
+.gmlog{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.gmm{padding:10px 12px;border-radius:14px;line-height:1.6;font-size:14.5px;max-width:100%;overflow-wrap:anywhere}
+.gmm p{margin:0 0 6px}.gmm ul,.gmm ol{margin:4px 0 6px;padding-inline-start:20px}
+.gmm.u{align-self:flex-start;background:rgba(216,178,94,.18);border:1px solid var(--line)}
+.gmm.m{background:rgba(255,255,255,.06)}
+.gmm.t{font-size:12.5px;color:var(--muted);padding:4px 10px}
+.gmm.e{background:rgba(232,112,95,.14);color:#ffd2ca}
+.gmm code{direction:ltr;unicode-bidi:isolate;background:rgba(255,255,255,.08);padding:0 4px;border-radius:4px}
+.gmsrc{font-size:12px;color:var(--muted);margin-top:4px}.gmsrc a{color:#9fd1ff}
+.gmsugg{width:100%;height:64px;border:0;border-radius:10px;background:#fff;margin-top:6px}
+.gmin{display:flex;gap:8px;align-items:flex-end}
+.gmin textarea{flex:1;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.07);padding:10px 12px;font-size:16px;resize:vertical;min-height:48px}
 .strip.c3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .sfhead{display:flex;gap:12px;align-items:flex-start}
 .sfhead p{flex:1;margin-top:2px}
@@ -280,7 +301,7 @@ label.f input,label.f textarea{display:block;width:100%;margin-top:4px;border-ra
 <div id="fatal" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=2.0"></script>
-<script src="app.js?v=2.0"></script>
+<script src="core.js?v=2.1"></script>
+<script src="app.js?v=2.1"></script>
 </body>
 </html>
