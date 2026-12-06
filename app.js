@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.2';
+  const VERSION = '2.3';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -47,7 +47,12 @@
     eyeOff: ico('<path d="M3 3l18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'),
     down: ico('<path d="m6 9 6 6 6-6"/>'),
     up: ico('<path d="m6 15 6-6 6 6"/>'),
-    sliders: ico('<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>')
+    sliders: ico('<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>'),
+    bell: ico('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>'),
+    camera: ico('<path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><circle cx="12" cy="13" r="3.5"/>'),
+    play: ico('<path d="M7 4v16l13-8Z"/>'),
+    pause: ico('<path d="M8 5v14M16 5v14"/>'),
+    stop: ico('<rect x="6" y="6" width="12" height="12" rx="1.5"/>')
   };
 
   let toastT;
@@ -222,9 +227,12 @@
     const root = document.documentElement.style;
     root.setProperty('--top', topH() + 'px');
     root.setProperty('--bottom', ($('#tools').offsetHeight + (panel.hidden ? 0 : panel.offsetHeight)) + 'px');
+    // شريط تسجيل المسار يقف تحت شريط الهدف حين يظهران معاً
+    const tb = $('#targetBar');
+    root.setProperty('--tb', (tb.hidden ? 0 : tb.offsetHeight + 8) + 'px');
   }
   const ro = new ResizeObserver(layout);
-  ro.observe($('#top')); ro.observe(panel); ro.observe($('#tools'));
+  ro.observe($('#top')); ro.observe(panel); ro.observe($('#tools')); ro.observe($('#targetBar'));
   addEventListener('resize', layout);
   function hidePanel() { panel.hidden = true; panel.innerHTML = ''; panel.classList.remove('min'); panelMode = null; layout(); }
 
@@ -330,6 +338,7 @@
     }
     renderGPS();
     updateTarget();
+    trackOnPos(c);
   }
   function onPosErr(e) {
     if (e.code === 1) {
@@ -427,6 +436,7 @@
       if (targetLine) { map.removeLayer(targetLine); targetLine = null; }
       if (targetMarker) { map.removeLayer(targetMarker); targetMarker = null; }
       renderCompass();
+      taSync();
       return;
     }
     const t = S.target;
@@ -446,11 +456,339 @@
       if (!targetLine) targetLine = L.polyline(ll, { color: '#f2d68e', weight: 3, dashArray: '8 8', interactive: false }).addTo(map);
       else targetLine.setLatLngs(ll);
     } else html += '<br>بانتظار موقعك من GPS…';
-    bar.innerHTML = html + '</div><button class="x" id="tClose" aria-label="إلغاء الهدف">' + I.close + '</button>';
+    bar.innerHTML = html + '</div><button class="x' + (TA.on ? ' on' : '') + '" id="tBell" aria-pressed="' + TA.on + '" aria-label="' + (TA.on ? 'إيقاف التنبيه الصوتي' : 'تنبيه صوتي كلما اقتربت من الهدف') + '">' + I.bell + '</button>' +
+      '<button class="x" id="tClose" aria-label="إلغاء الهدف">' + I.close + '</button>';
     bar.hidden = false;
     $('#tClose').onclick = () => { S.target = null; store.set('target', null); updateTarget(); };
+    $('#tBell').onclick = taToggle;
     renderCompass();
+    taSync();
   }
+
+  /* ---------- إبقاء الشاشة مضاءة أثناء التسجيل والتنبيه (المتصفح يوقف GPS حين تنطفئ الشاشة) ---------- */
+  let wakeLock = null, wakeBusy = false;
+  const needWake = () => (T.on && !T.paused) || (TA.on && !!S.target);
+  async function syncWake() {
+    if (!('wakeLock' in navigator) || wakeBusy) return;
+    wakeBusy = true;
+    try {
+      if (needWake() && !wakeLock && document.visibilityState === 'visible') {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else if (!needWake() && wakeLock) {
+        const w = wakeLock;
+        wakeLock = null;
+        await w.release();
+      }
+    } catch (e) { /* رفض المتصفح (مثلاً في وضع توفير البطارية) */ }
+    wakeBusy = false;
+  }
+
+  /* ---------- التنبيه الصوتي قرب الهدف: صفير يتسارع ويعلو كلما اقتربت، واهتزاز، ونطق المسافة ---------- */
+  const TA = { on: !!store.get('tAlert', false), timer: null, ctx: null, last: 0, band: null, arrived: false };
+  const TA_BANDS = [200, 100, 50, 20, 10];
+  const TA_SAY = { 200: 'بقي مئتا متر', 100: 'بقي مئة متر', 50: 'بقي خمسون متراً', 20: 'بقي عشرون متراً', 10: 'بقي عشرة أمتار' };
+  function taCtx() {
+    if (!TA.ctx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) TA.ctx = new AC(); }
+    if (TA.ctx && TA.ctx.state === 'suspended') TA.ctx.resume().catch(() => {});
+    return TA.ctx;
+  }
+  function beep(freq, ms) {
+    const c = taCtx();
+    if (!c) return;
+    const o = c.createOscillator(), g = c.createGain(), t = c.currentTime, d = ms / 1000;
+    o.type = 'sine';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.4, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g).connect(c.destination);
+    o.start(t);
+    o.stop(t + d + 0.03);
+  }
+  function buzz(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) { /* غير مدعوم */ } }
+  // ينطق بالعربية إن وُجد صوت عربي في الجهاز، وإلا يكتفي بالصفير حتى لا تُقرأ الكلمات خطأ
+  function say(text) {
+    if (!('speechSynthesis' in window)) return;
+    const vs = speechSynthesis.getVoices(), v = vs.find(x => /^ar/i.test(x.lang));
+    if (vs.length && !v) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = v ? v.lang : 'ar-SA';
+    if (v) u.voice = v;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  }
+  const taTurn = () => {
+    if (S.heading == null || !S.me || !S.target) return '';
+    const diff = ((NC.bearing(S.me, S.target) - S.heading + 540) % 360) - 180;
+    return Math.abs(diff) < 35 ? '، أمامك' : diff > 0 ? '، استدر يميناً' : '، استدر يساراً';
+  };
+  function taTick() {
+    if (!TA.on || !S.target || !S.me) return;
+    // إشارة ضعيفة: المسافة غير موثوقة، فلا صفير يضلل
+    if (S.acc > 40) return;
+    const d = NC.distance(S.me, S.target), arrive = Math.max(6, S.acc || 0), now = performance.now();
+    if (d <= arrive) {
+      if (!TA.arrived) { TA.arrived = true; TA.band = 0; say('وصلت إلى الهدف'); buzz([200, 100, 200, 100, 400]); TA.last = 0; }
+      if (now - TA.last > 3000) { TA.last = now; beep(1320, 90); setTimeout(() => beep(1320, 90), 160); }
+      return;
+    }
+    if (TA.arrived && d > arrive * 1.6) TA.arrived = false;
+    let band = TA_BANDS.length;
+    while (band > 0 && d > TA_BANDS[band - 1]) band--;
+    // band: 0 أبعد من 200 م، ثم 1 إلى 5 كلما اقتربت
+    if (TA.band != null && band > TA.band && band > 0) { say(TA_SAY[TA_BANDS[band - 1]] + taTurn()); buzz(80); }
+    TA.band = band;
+    if (d > 100) return;
+    const every = d > 50 ? 2500 : d > 20 ? 1400 : d > 10 ? 800 : 400;
+    if (now - TA.last >= every) {
+      TA.last = now;
+      beep(660 + (1 - d / 100) * 660, 70);
+      if (d <= 20) buzz(40);
+    }
+  }
+  function taSync() {
+    const want = TA.on && !!S.target;
+    if (want === !!TA.timer) return;
+    if (want) { TA.band = null; TA.arrived = false; TA.timer = setInterval(taTick, 200); }
+    else { clearInterval(TA.timer); TA.timer = null; }
+    syncWake();
+  }
+  function taToggle() {
+    TA.on = !TA.on;
+    store.set('tAlert', TA.on);
+    if (TA.on) {
+      taCtx();
+      beep(880, 80);
+      buzz(60);
+      if (!S.me) startGPS();
+      toast('التنبيه الصوتي يعمل: صفير يتسارع ويهتز الهاتف كلما اقتربت من الهدف، ويُنطق الباقي عند 200 و100 و50 و20 و10 أمتار. تبقى الشاشة مضاءة، فأبقِ التطبيق مفتوحاً.', 6500);
+      say('التنبيه الصوتي يعمل');
+    } else toast('أُوقف التنبيه الصوتي');
+    updateTarget();
+  }
+
+  /* ---------- تسجيل مسار المشي: نقاط GPS الدقيقة فقط، يُحفظ في «مواقعي» ويُصدَّر GPX وKMZ ---------- */
+  // النقطة: [خط العرض, خط الطول, ثوانٍ منذ البدء, الدقة بالمتر, الارتفاع أو null, 1 إن بدأت مقطعاً جديداً]
+  const T = { on: false, paused: false, pts: [], t0: 0, dur: 0, seg: 0, dist: 0, brk: false, acc: null, hiddenAt: 0, lastAt: 0, saveT: 0, bar: null };
+  const TRK_ACC = 30;
+  const trackLayer = L.layerGroup().addTo(map), trackViewLayer = L.layerGroup().addTo(map);
+  let tracks = store.get('tracks', []);
+  if (!Array.isArray(tracks)) tracks = [];
+  let trackLine = null, viewTrack = null;
+  const tDur = () => T.dur + (T.on && !T.paused ? (Date.now() - T.seg) / 1000 : 0);
+  function fmtDur(s) {
+    s = Math.max(0, Math.round(s));
+    const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), z = n => String(n).padStart(2, '0');
+    return (h ? h + ':' + z(m) : z(m)) + ':' + z(s % 60);
+  }
+  const trDate = t => { const d = new Date(t), z = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + ' ' + z(d.getHours()) + ':' + z(d.getMinutes()); };
+  // يقسّم النقاط إلى مقاطع عند كل توقف، فلا يُرسم ولا يُحسب خط مستقيم فوق فترة الانقطاع
+  function trkSegs(pts) {
+    const segs = [];
+    for (const p of pts) { if (!segs.length || p[5]) segs.push([]); segs[segs.length - 1].push(p); }
+    return segs;
+  }
+  const trkLen = pts => trkSegs(pts).reduce((s, g) => s + NC.pathLength(g.map(p => ({ lat: p[0], lng: p[1] }))), 0);
+  function saveTracks() { try { localStorage.setItem('narsis.tracks', JSON.stringify(tracks)); return true; } catch (e) { return false; } }
+  function trackPersist(force) {
+    const now = Date.now();
+    if (!force && now - T.saveT < 10000) return;
+    T.saveT = now;
+    store.set('trackLive', T.on ? { pts: T.pts, t0: T.t0, dur: tDur(), dist: T.dist } : null);
+  }
+  function drawLiveTrack() {
+    const segs = trkSegs(T.pts).map(g => g.map(p => [p[0], p[1]]));
+    if (!trackLine) trackLine = L.polyline(segs, { color: '#ff6a55', weight: 4, opacity: 0.9, interactive: false }).addTo(trackLayer);
+    else trackLine.setLatLngs(segs);
+  }
+  function renderTrackBar() {
+    const bar = $('#trackBar');
+    if (!T.on) { bar.hidden = true; bar.innerHTML = ''; T.bar = null; return; }
+    const acc = T.acc == null ? 'بانتظار GPS…' : T.acc > TRK_ACC ? '<span class="warn">الدقة ±' + Math.round(T.acc) + ' م، لا تُسجَّل النقاط حتى تتحسن</span>' : 'الدقة ±' + Math.round(T.acc) + ' م';
+    const info = '<i class="rec' + (T.paused ? ' p' : '') + '"></i><b>' + (T.paused ? 'متوقف مؤقتاً' : 'يسجّل المسار') + '</b> · ' + NC.fmtDistance(T.dist) + ' · <span class="ltr">' + fmtDur(tDur()) + '</span><br><small>' + acc + '</small>';
+    // الأزرار تُبنى مرة واحدة لكل حالة، والنص وحده يتحدث كل ثانية حتى لا تضيع اللمسات
+    if (T.bar === T.paused && bar.firstChild) { bar.firstChild.innerHTML = info; return; }
+    T.bar = T.paused;
+    bar.innerHTML = '<div class="t">' + info + '</div>' +
+      '<button class="x" data-tr="pin" aria-label="ضع دبوساً عند موقعي">' + I.pin + '</button>' +
+      '<button class="x" data-tr="pause" aria-label="' + (T.paused ? 'استئناف التسجيل' : 'إيقاف مؤقت') + '">' + (T.paused ? I.play : I.pause) + '</button>' +
+      '<button class="x" data-tr="stop" aria-label="إنهاء التسجيل وحفظه">' + I.stop + '</button>';
+    bar.hidden = false;
+  }
+  $('#trackBar').addEventListener('click', e => {
+    const b = e.target.closest('[data-tr]');
+    if (!b) return;
+    const k = b.dataset.tr;
+    if (k === 'pause') trackPause();
+    else if (k === 'stop') trackFinish();
+    else if (S.me) editPlace({ lat: S.me.lat, lng: S.me.lng });
+    else toast('بانتظار موقعك من GPS…');
+  });
+  setInterval(() => { if (T.on && !T.paused) renderTrackBar(); }, 1000);
+
+  function trackStart() {
+    if (T.on) { renderTrackBar(); toast('التسجيل جارٍ، تحكّم به من الشريط الأحمر أعلى الخريطة'); return; }
+    Object.assign(T, { on: true, paused: false, pts: [], t0: Date.now(), dur: 0, seg: Date.now(), dist: 0, brk: true, acc: S.me ? S.acc : null, lastAt: 0, bar: null });
+    trackLine = null;
+    trackLayer.clearLayers();
+    S.wantLocate = !S.me;
+    startGPS();
+    trackPersist(true);
+    renderTrackBar();
+    syncWake();
+    toast('بدأ تسجيل المسار. تبقى الشاشة مضاءة، فأبقِ التطبيق مفتوحاً: المتصفح يوقف GPS حين تنطفئ الشاشة أو تنتقل إلى تطبيق آخر. تُسجَّل النقاط التي دقتها ±' + TRK_ACC + ' م أو أفضل.', 7500);
+  }
+  function trackPause() {
+    if (!T.on) return;
+    if (T.paused) { T.paused = false; T.seg = Date.now(); T.brk = true; toast('استُؤنف التسجيل'); }
+    else { T.dur = tDur(); T.paused = true; toast('التسجيل متوقف مؤقتاً'); }
+    trackPersist(true);
+    renderTrackBar();
+    syncWake();
+  }
+  function trackOnPos(c) {
+    if (!T.on) return;
+    T.acc = c.accuracy;
+    if (T.paused || !(c.accuracy <= TRK_ACC)) { renderTrackBar(); return; }
+    const p = [+c.latitude.toFixed(6), +c.longitude.toFixed(6), Math.round((Date.now() - T.t0) / 1000), Math.round(c.accuracy), c.altitude != null && isFinite(c.altitude) ? Math.round(c.altitude) : null, 0];
+    const last = T.pts[T.pts.length - 1];
+    if (!last || T.brk) { p[5] = 1; T.brk = false; }
+    else {
+      const d = NC.distance({ lat: last[0], lng: last[1] }, { lat: p[0], lng: p[1] }), dt = Math.max(1, p[2] - last[2]);
+      // حركة أقل من ضجيج GPS المعتاد لا تُضاف، والقفزات المستحيلة (أسرع من 60 م/ث) تُهمل
+      if (d < Math.max(4, c.accuracy / 2) || d / dt > 60) { renderTrackBar(); return; }
+      T.dist += d;
+    }
+    T.pts.push(p);
+    T.lastAt = Date.now();
+    drawLiveTrack();
+    trackPersist(false);
+    renderTrackBar();
+  }
+  function trackEnd() {
+    Object.assign(T, { on: false, paused: false, pts: [], dur: 0, dist: 0, acc: null, bar: null });
+    trackLine = null;
+    trackLayer.clearLayers();
+    store.set('trackLive', null);
+    renderTrackBar();
+    syncWake();
+  }
+  function trackFinish() {
+    if (!T.on) return;
+    if (!T.paused) { T.dur = tDur(); T.paused = true; trackPersist(true); renderTrackBar(); syncWake(); }
+    const n = T.pts.length, defName = 'مسار ' + trDate(T.t0);
+    openSheet(sheetHead('إنهاء تسجيل المسار') +
+      '<div class="big">' + NC.fmtDistance(T.dist) + '</div><div class="subv">المدة <span class="ltr">' + fmtDur(T.dur) + '</span> · ' + NC.fmtInt(n) + ' نقطة</div>' +
+      (n < 2 ? '<p class="note">لم تُسجَّل نقاط كافية بعد. يحتاج التسجيل إشارة GPS دقيقة (±' + TRK_ACC + ' م أو أفضل) وحركة بضعة أمتار.</p>' : '') +
+      '<form id="trf"><label class="f">اسم المسار<input name="name" maxlength="80" value="' + esc(defName) + '"></label>' +
+      '<div class="acts"><button class="btn" type="submit" style="flex:1"' + (n < 2 ? ' disabled' : '') + '>حفظ المسار</button><button class="btn ghost" type="button" data-act="resume">تابع التسجيل</button></div>' +
+      '<div class="acts"><button class="btn sm danger" type="button" data-act="discard">احذفه دون حفظ</button></div></form>',
+      {
+        resume: () => { closeSheet(); trackPause(); },
+        discard: b => {
+          if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'اضغط مجدداً للتأكيد'; return; }
+          trackEnd(); closeSheet(); toast('حُذف التسجيل');
+        }
+      });
+    $('#trf').addEventListener('submit', e => {
+      e.preventDefault();
+      const name = String(new FormData(e.target).get('name') || '').trim() || defName;
+      const tr = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, t: T.t0, dist: Math.round(T.dist), dur: Math.round(T.dur), pts: T.pts };
+      tracks.unshift(tr);
+      if (!saveTracks()) { tracks.shift(); toast('امتلأت ذاكرة المتصفح. صدّر بعض المسارات القديمة واحذفها، ثم احفظ من جديد.', 6500); return; }
+      trackEnd();
+      closeSheet();
+      showTrack(tr.id);
+      toast('حُفظ المسار في «مواقعي»');
+    });
+  }
+  function showTrack(id) {
+    const tr = tracks.find(x => x.id === id);
+    if (!tr || !tr.pts.length) return;
+    trackViewLayer.clearLayers();
+    viewTrack = id;
+    const ln = L.polyline(trkSegs(tr.pts).map(g => g.map(p => [p[0], p[1]])), { color: '#ffb347', weight: 4, opacity: 0.95 }).addTo(trackViewLayer);
+    ln.bindTooltip(esc(tr.name), { className: 'tip', sticky: true });
+    ln.on('click', () => openTrack(id));
+    const a = tr.pts[0], z = tr.pts[tr.pts.length - 1];
+    L.circleMarker([a[0], a[1]], { radius: 7, color: '#1d1606', weight: 2, fillColor: '#4fbf5a', fillOpacity: 1 }).bindTooltip('بداية ' + esc(tr.name), { className: 'tip' }).addTo(trackViewLayer);
+    L.circleMarker([z[0], z[1]], { radius: 7, color: '#1d1606', weight: 2, fillColor: '#e03b3b', fillOpacity: 1 }).bindTooltip('نهاية ' + esc(tr.name), { className: 'tip' }).addTo(trackViewLayer);
+    map.fitBounds(ln.getBounds(), { paddingTopLeft: [40, topH() + 70], paddingBottomRight: [40, 120], maxZoom: 18 });
+  }
+  function hideTrack() { trackViewLayer.clearLayers(); viewTrack = null; }
+  function openTrack(id) {
+    const tr = tracks.find(x => x.id === id);
+    if (!tr) return;
+    const kmh = tr.dur > 0 ? tr.dist / tr.dur * 3.6 : 0;
+    openSheet(sheetHead(esc(tr.name)) +
+      '<div class="big">' + NC.fmtDistance(tr.dist) + '</div><div class="subv">المدة <span class="ltr">' + fmtDur(tr.dur) + '</span> · متوسط السرعة ' + kmh.toFixed(1) + ' كم/س · ' + NC.fmtInt(tr.pts.length) + ' نقطة<br><span class="ltr">' + trDate(tr.t) + '</span></div>' +
+      '<div class="grid2">' + (viewTrack === id ? '<button class="btn ghost" data-act="hide">إخفاء من الخريطة</button>' : '<button class="btn" data-act="show">اعرضه على الخريطة</button>') +
+      '<button class="btn ghost" data-act="back">بدايته هدفاً للعودة</button>' +
+      '<button class="btn ghost" data-act="gpx">تصدير GPX</button><button class="btn ghost" data-act="kmz">تصدير KMZ</button>' +
+      '<button class="btn ghost" data-act="ren">إعادة التسمية</button><button class="btn danger" data-act="del">حذف</button></div>' +
+      '<p class="muted">GPX يفتح في OsmAnd وGaia GPS وأغلب تطبيقات الملاحة، وKMZ في Google Earth. «بدايته هدفاً» يرشدك بالبوصلة إلى حيث بدأت، كالعودة إلى السيارة.</p>',
+      {
+        show: () => { closeSheet(); showTrack(id); },
+        hide: () => { hideTrack(); openTrack(id); },
+        back: () => setTarget({ lat: tr.pts[0][0], lng: tr.pts[0][1], name: 'بداية ' + tr.name }),
+        gpx: () => saveFile(new Blob([trackGPX(tr)], { type: 'application/gpx+xml' }), 'narsis-track-' + trDate(tr.t).replace(/[-: ]/g, '') + '.gpx'),
+        kmz: () => exportTrackKMZ(tr),
+        ren: () => renameTrack(tr),
+        del: b => {
+          if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'اضغط مجدداً للتأكيد'; return; }
+          tracks = tracks.filter(x => x.id !== id);
+          saveTracks();
+          if (viewTrack === id) hideTrack();
+          closeSheet();
+          toast('حُذف المسار');
+        }
+      });
+  }
+  function renameTrack(tr) {
+    openSheet(sheetHead('إعادة تسمية المسار') + '<form id="trn"><label class="f">الاسم<input name="name" maxlength="80" value="' + esc(tr.name) + '"></label>' +
+      '<div class="acts"><button class="btn" type="submit" style="flex:1">حفظ</button><button class="btn ghost" type="button" data-act="close">إلغاء</button></div></form>');
+    $('#trn').addEventListener('submit', e => {
+      e.preventDefault();
+      tr.name = String(new FormData(e.target).get('name') || '').trim() || tr.name;
+      saveTracks();
+      if (viewTrack === tr.id) showTrack(tr.id);
+      openTrack(tr.id);
+    });
+  }
+  function trackGPX(tr) {
+    const iso = s => new Date(tr.t + s * 1000).toISOString();
+    const segs = trkSegs(tr.pts).map(g => '<trkseg>' + g.map(p => '<trkpt lat="' + p[0] + '" lon="' + p[1] + '">' + (p[4] != null ? '<ele>' + p[4] + '</ele>' : '') + '<time>' + iso(p[2]) + '</time></trkpt>').join('') + '</trkseg>');
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Narsis" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>' + NC.xmlEsc(tr.name) + '</name><time>' + new Date(tr.t).toISOString() + '</time></metadata>\n<trk><name>' + NC.xmlEsc(tr.name) + '</name>\n' + segs.join('\n') + '\n</trk></gpx>\n';
+  }
+  function exportTrackKMZ(tr) {
+    const segs = trkSegs(tr.pts).filter(g => g.length > 1), a = tr.pts[0], z = tr.pts[tr.pts.length - 1];
+    const kml = NC.buildKML({
+      name: 'المهندس نرسيس — ' + tr.name,
+      description: NC.fmtDistance(tr.dist) + ' · ' + fmtDur(tr.dur) + ' · ' + trDate(tr.t),
+      lines: segs.map((g, i) => ({ name: tr.name + (segs.length > 1 ? ' · مقطع ' + (i + 1) : ''), points: g.map(p => ({ lat: p[0], lng: p[1] })) })),
+      placemarks: [{ name: 'البداية', lat: a[0], lng: a[1], color: 'green' }, { name: 'النهاية', lat: z[0], lng: z[1], color: 'red' }]
+    });
+    saveFile(kmzBlob([{ name: 'doc.kml', data: enc(kml) }]), 'narsis-track-' + trDate(tr.t).replace(/[-: ]/g, '') + '.kmz');
+  }
+  const tracksSection = () => '<h3 class="sh">مساراتي <span class="muted">(' + tracks.length + ')</span></h3>' +
+    (T.on ? '<p class="muted">التسجيل جارٍ الآن، وتتحكم به من الشريط الأحمر أعلى الخريطة.</p>'
+      : '<div class="acts" style="margin-top:4px"><button class="btn sm" data-act="trStart">ابدأ تسجيل مسار</button></div>') +
+    (tracks.length ? '<div class="list">' + tracks.map(tr => '<button class="item" data-act="trOpen" data-id="' + esc(tr.id) + '"><span class="dot" style="background:#ffb347;border-radius:3px"></span><span class="nm">' + esc(tr.name) +
+      '<small>' + NC.fmtDistance(tr.dist) + ' · <span class="ltr">' + fmtDur(tr.dur) + '</span>' + (viewTrack === tr.id ? ' · ظاهر على الخريطة' : '') + '</small></span></button>').join('') + '</div>'
+      : T.on ? '' : '<p class="muted">سجّل طريقك في الأرض لتعود إليه أو تشاركه أو تفتحه في Google Earth.</p>');
+  const trackActs = { trStart: () => { closeSheet(); trackStart(); }, trOpen: b => openTrack(b.dataset.id) };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { T.hiddenAt = Date.now(); if (T.on) trackPersist(true); return; }
+    syncWake();
+    // إن لم تصل نقاط أثناء انطفاء الشاشة يبدأ مقطع جديد، فلا تُحسب مسافة لم تُقَس
+    if (T.on && !T.paused && T.hiddenAt && Date.now() - T.hiddenAt > 30000 && T.lastAt < T.hiddenAt) {
+      T.brk = true;
+      toast('توقف GPS أثناء انطفاء الشاشة، فيبدأ مقطع جديد من هنا، ولا تُحسب المسافة المقطوعة في الغياب.', 6500);
+    }
+    T.hiddenAt = 0;
+  });
 
   // الهدف المحفوظ يبقى بعد إعادة فتح التطبيق، فتواصل السير إليه
   { const t = store.get('target', null); if (t && isFinite(t.lat) && isFinite(t.lng)) { S.target = t; updateTarget(); } }
@@ -570,48 +908,213 @@
     return '<p class="muted">يبعد عنك <b>' + NC.fmtDistance(d) + '</b> باتجاه ' + NC.cardinalTo(b) + ' (' + Math.round(b) + '°)</p>';
   };
 
+  /* ---------- صور المواقع: تُصغَّر وتُحفظ في IndexedDB على الجهاز (الذاكرة المحلية أصغر من أن تحمل صوراً) ---------- */
+  const MAX_PHOTOS = 12;
+  const photoDB = (() => {
+    let dbp = null;
+    const open = () => dbp || (dbp = new Promise((res, rej) => {
+      if (!('indexedDB' in window)) { rej(new Error('المتصفح لا يدعم حفظ الصور')); return; }
+      const r = indexedDB.open('narsis-photos', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('photos', { keyPath: 'id' });
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => { dbp = null; rej(r.error); };
+    }));
+    const run = (mode, fn) => open().then(db => new Promise((res, rej) => {
+      const tx = db.transaction('photos', mode), req = fn(tx.objectStore('photos'));
+      tx.oncomplete = () => res(req && 'result' in req ? req.result : undefined);
+      tx.onerror = tx.onabort = () => rej(tx.error || new Error('تعذّر حفظ الصورة'));
+    }));
+    return {
+      put: rec => run('readwrite', st => st.put(rec)),
+      get: id => run('readonly', st => st.get(id)),
+      del: ids => ids.length ? run('readwrite', st => { ids.forEach(id => st.delete(id)); }) : Promise.resolve()
+    };
+  })();
+  const thumbURL = new Map();
+  async function thumbOf(id) {
+    if (thumbURL.has(id)) return thumbURL.get(id);
+    const r = await photoDB.get(id);
+    if (!r) return null;
+    const u = URL.createObjectURL(r.thumb || r.blob);
+    thumbURL.set(id, u);
+    return u;
+  }
+  const canvasBlob = (cv, q) => new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('تعذّر ضغط الصورة')), 'image/jpeg', q));
+  // صورة الكاميرا (عدة ميغابايت) تُصغَّر إلى 1600 بكسل، ومعها مصغّرة للقوائم
+  async function shrinkPhoto(file) {
+    const bmp = await createImageBitmap(file);
+    const draw = max => {
+      const s = Math.min(1, max / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(bmp.width * s)); cv.height = Math.max(1, Math.round(bmp.height * s));
+      cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      return cv;
+    };
+    const blob = await canvasBlob(draw(1600), 0.82), thumb = await canvasBlob(draw(240), 0.7);
+    if (bmp.close) bmp.close();
+    return { id: 'ph' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), blob, thumb };
+  }
+  let photoSink = null;
+  $('#photoIn').addEventListener('change', e => {
+    const fs = [...(e.target.files || [])];
+    e.target.value = '';
+    const f = photoSink;
+    photoSink = null;
+    if (f && fs.length) f(fs);
+  });
+  function pickPhoto(camera, sink) {
+    const inp = $('#photoIn');
+    if (camera) inp.setAttribute('capture', 'environment'); else inp.removeAttribute('capture');
+    inp.multiple = !camera;
+    photoSink = sink;
+    inp.click();
+  }
+  const nPhotos = n => n === 1 ? 'صورة' : n === 2 ? 'صورتان' : n <= 10 ? n + ' صور' : n + ' صورة';
+  async function fillThumbs(el, ids, onTap) {
+    if (!el) return;
+    for (const id of ids) {
+      let u = null;
+      try { u = await thumbOf(id); } catch (e) { /* الصورة غير متاحة */ }
+      if (!u || !el.isConnected) continue;
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'th'; b.setAttribute('aria-label', 'افتح الصورة');
+      b.innerHTML = '<img src="' + u + '" alt="">';
+      b.onclick = () => onTap(id);
+      el.appendChild(b);
+    }
+  }
+  async function photoViewer(ids, start, title) {
+    sfCloseViewer();
+    let i = start, url = null;
+    const el = document.createElement('div');
+    el.id = 'sfv'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', title);
+    el.innerHTML = '<div class="v3top"><b>' + esc(title) + ' <span class="ltr" id="pvN"></span></b><button class="x" data-pv="close" aria-label="إغلاق">' + I.close + '</button></div>' +
+      '<div class="sfvb" style="background:#000;display:flex;align-items:center;justify-content:center"><img id="pvImg" alt="" style="width:100%;height:100%;object-fit:contain"></div>' +
+      '<div class="v3bar">' + (ids.length > 1 ? '<button class="chip" data-pv="prev">السابقة</button><button class="chip" data-pv="next">التالية</button>' : '') + '<button class="chip" data-pv="save">حفظ أو مشاركة</button></div>';
+    document.body.appendChild(el);
+    const show = async () => {
+      const r = await photoDB.get(ids[i]).catch(() => null);
+      if (!el.isConnected) return;
+      if (url) URL.revokeObjectURL(url);
+      url = r ? URL.createObjectURL(r.blob) : null;
+      el.querySelector('#pvImg').src = url || '';
+      el.querySelector('#pvN').textContent = ids.length > 1 ? '(' + (i + 1) + '/' + ids.length + ')' : '';
+      if (!r) toast('هذه الصورة لم تعد في ذاكرة الجهاز');
+    };
+    el.addEventListener('click', async e => {
+      const b = e.target.closest('[data-pv]');
+      if (!b) return;
+      const c = b.dataset.pv;
+      if (c === 'close') { if (url) URL.revokeObjectURL(url); sfCloseViewer(); }
+      else if (c === 'save') { const r = await photoDB.get(ids[i]).catch(() => null); if (r) saveFile(r.blob, 'narsis-' + slugName(title) + '-' + (i + 1) + '.jpg'); }
+      else { i = (i + (c === 'next' ? 1 : ids.length - 1)) % ids.length; show(); }
+    });
+    show();
+  }
+  const slugName = s => String(s || 'photo').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'photo';
+
+  /* ---------- مجلدات المواقع ---------- */
+  const placeFolders = () => [...new Set(places.map(p => p.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
+  let placesFolder = null; // null: الكل، '': بلا مجلد
+
   function editPlace(p) {
     const isNew = !p.id;
-    const cur = { id: p.id, name: p.name || '', note: p.note || '', color: p.color || 'green', lat: p.lat, lng: p.lng };
+    const cur = { id: p.id, name: p.name || '', note: p.note || '', color: p.color || 'green', folder: p.folder || '', photos: (p.photos || []).slice(), lat: p.lat, lng: p.lng };
+    const added = [], removed = new Set(), folders = placeFolders();
+    if (isNew && !cur.folder && placesFolder) cur.folder = placesFolder;
     openSheet(sheetHead(isNew ? 'دبوس جديد' : 'تعديل الموقع') +
       '<p class="muted"><span class="ltr">' + llText(cur) + '</span></p>' +
       '<form id="pf"><label class="f">الاسم<input name="name" maxlength="80" value="' + esc(cur.name) + '" placeholder="مثال: حدود الأرض الشمالية"></label>' +
       '<div class="chips" role="radiogroup" aria-label="اللون">' + Object.keys(PIN_COLORS).map(c => '<button type="button" class="chip' + (c === cur.color ? ' on' : '') + '" data-act="col" data-c="' + c + '" role="radio" aria-checked="' + (c === cur.color) + '">' + colorDot(c) + PIN_NAMES[c] + '</button>').join('') + '</div>' +
+      '<label class="f">المجلد<input name="folder" id="pfFolder" maxlength="40" list="pfFolders" value="' + esc(cur.folder) + '" placeholder="بلا مجلد، أو اكتب اسماً جديداً"><datalist id="pfFolders">' + folders.map(f => '<option value="' + esc(f) + '">').join('') + '</datalist></label>' +
+      (folders.length ? '<div class="chips scrollx">' + folders.map(f => '<button type="button" class="chip' + (f === cur.folder ? ' on' : '') + '" data-act="fld" data-f="' + esc(f) + '">' + esc(f) + '</button>').join('') + '</div>' : '') +
       '<label class="f">ملاحظة<textarea name="note" rows="3" maxlength="500">' + esc(cur.note) + '</textarea></label>' +
+      '<p class="muted" style="margin:12px 0 4px;font-size:13.5px">الصور <small>(حتى ' + MAX_PHOTOS + '، تبقى في جهازك فقط)</small></p><div class="thumbs" id="pfThumbs"></div>' +
+      '<div class="acts" style="margin-top:4px"><button type="button" class="btn sm ghost" data-act="cam">' + I.camera + ' صوّر الآن</button><button type="button" class="btn sm ghost" data-act="gal">من المعرض</button></div>' +
       '<div class="acts"><button class="btn" type="submit" style="flex:1">حفظ</button><button class="btn ghost" type="button" data-act="close">إلغاء</button></div></form>',
       {
         col: b => {
           cur.color = b.dataset.c;
           sheet.querySelectorAll('[data-act=col]').forEach(x => { const on = x.dataset.c === cur.color; x.classList.toggle('on', on); x.setAttribute('aria-checked', on); });
+        },
+        fld: b => {
+          const inp = $('#pfFolder');
+          inp.value = inp.value === b.dataset.f ? '' : b.dataset.f;
+          sheet.querySelectorAll('[data-act=fld]').forEach(x => x.classList.toggle('on', x.dataset.f === inp.value));
+        },
+        cam: () => pickPhoto(true, addFiles),
+        gal: () => pickPhoto(false, addFiles),
+        rmph: b => {
+          const id = b.dataset.id, k = added.findIndex(r => r.id === id);
+          if (k >= 0) { URL.revokeObjectURL(added[k].url); added.splice(k, 1); } else removed.add(id);
+          renderThumbs();
         }
-      });
-    $('#pf').addEventListener('submit', e => {
+      },
+      () => added.forEach(r => URL.revokeObjectURL(r.url)));
+    const count = () => cur.photos.filter(id => !removed.has(id)).length + added.length;
+    async function renderThumbs() {
+      const el = $('#pfThumbs');
+      if (!el) return;
+      const rm = id => '<span class="rm" data-act="rmph" data-id="' + esc(id) + '" role="button" aria-label="احذف الصورة">×</span>';
+      const keep = cur.photos.filter(id => !removed.has(id));
+      const urls = await Promise.all(keep.map(id => thumbOf(id).catch(() => null)));
+      if (!el.isConnected) return;
+      el.innerHTML = keep.map((id, k) => urls[k] ? '<div class="th"><img src="' + urls[k] + '" alt="">' + rm(id) + '</div>' : '').join('') +
+        added.map(r => '<div class="th"><img src="' + r.url + '" alt="">' + rm(r.id) + '</div>').join('');
+      el.hidden = !el.innerHTML;
+    }
+    async function addFiles(files) {
+      if (!$('#pfThumbs')) return;
+      for (const f of files) {
+        if (count() >= MAX_PHOTOS) { toast('الحد ' + MAX_PHOTOS + ' صورة لكل موقع'); break; }
+        try { const r = await shrinkPhoto(f); r.url = URL.createObjectURL(r.thumb); added.push(r); } catch (e) { toast('تعذّرت قراءة الصورة'); }
+      }
+      renderThumbs();
+    }
+    renderThumbs();
+    $('#pf').addEventListener('submit', async e => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const sub = e.target.querySelector('[type=submit]');
+      sub.disabled = true;
       cur.name = String(fd.get('name') || '').trim() || 'موقع ' + (places.length + (isNew ? 1 : 0));
       cur.note = String(fd.get('note') || '').trim();
+      cur.folder = String(fd.get('folder') || '').trim().slice(0, 40);
+      let photoFail = false;
+      const ok = [];
+      for (const r of added) {
+        try { await photoDB.put({ id: r.id, t: r.t, blob: r.blob, thumb: r.thumb }); ok.push(r.id); } catch (err) { photoFail = true; }
+      }
+      if (removed.size) { photoDB.del([...removed]).catch(() => {}); removed.forEach(id => { const u = thumbURL.get(id); if (u) { URL.revokeObjectURL(u); thumbURL.delete(id); } }); }
+      cur.photos = cur.photos.filter(id => !removed.has(id)).concat(ok);
+      if (!cur.folder) delete cur.folder;
+      if (!cur.photos.length) delete cur.photos;
       if (isNew) {
         cur.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         cur.t = Date.now();
         places.push(cur);
       } else {
         const i = places.findIndex(x => x.id === cur.id);
-        if (i >= 0) places[i] = Object.assign({}, places[i], cur);
+        if (i >= 0) { const nx = Object.assign({}, places[i], cur); if (!cur.folder) delete nx.folder; if (!cur.photos) delete nx.photos; places[i] = nx; }
       }
       savePlaces();
       closeSheet();
-      toast(isNew ? 'تم حفظ الدبوس' : 'تم التعديل');
+      if (ok.length && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      toast(photoFail ? 'حُفظ الموقع، لكن تعذّر حفظ بعض الصور في ذاكرة المتصفح.' : isNew ? 'تم حفظ الدبوس' : 'تم التعديل', photoFail ? 5000 : 2800);
     });
   }
 
   function openPlace(id) {
     const p = places.find(x => x.id === id);
     if (!p) return;
+    const ph = p.photos || [];
     openSheet(sheetHead(colorDot(p.color) + esc(p.name)) +
       '<p><button class="chip" data-act="copy"><span class="ltr">' + llText(p) + '</span><small>اضغط للنسخ</small></button></p>' + coordFormats(p) +
-      (p.note ? '<p>' + esc(p.note) + '</p>' : '') + fromMe(p) + '<p class="muted" id="ctxElev">الارتفاع التقريبي: …</p>' +
+      (p.folder ? '<p class="muted">المجلد: <b>' + esc(p.folder) + '</b></p>' : '') +
+      (p.note ? '<p>' + esc(p.note) + '</p>' : '') + (ph.length ? '<div class="thumbs" id="opThumbs"></div>' : '') +
+      fromMe(p) + '<p class="muted" id="ctxElev">الارتفاع التقريبي: …</p>' +
       '<div class="grid2"><button class="btn" data-act="target">اجعلها هدفاً</button><button class="btn ghost" data-act="analyze">حلّل هنا</button>' +
-      '<button class="btn ghost" data-act="edit">تعديل</button><a class="btn ghost" href="' + gmaps(p) + '" target="_blank" rel="noopener">خرائط Google</a>' +
+      '<button class="btn ghost" data-act="cam">' + I.camera + ' صوّر وأرفق</button><button class="btn ghost" data-act="edit">تعديل</button>' +
+      '<a class="btn ghost" href="' + gmaps(p) + '" target="_blank" rel="noopener">خرائط Google</a>' +
       '<button class="btn danger" data-act="del">حذف</button></div>',
       {
         copy: () => copyText(llText(p)),
@@ -619,27 +1122,52 @@
         target: () => setTarget({ id: p.id, lat: p.lat, lng: p.lng, name: p.name }),
         analyze: () => runAnalysis({ lat: p.lat, lng: p.lng }, curSize(), modeSel),
         edit: () => editPlace(p),
+        cam: () => pickPhoto(true, async files => {
+          const q = places.find(x => x.id === p.id);
+          if (!q) return;
+          try {
+            if ((q.photos || []).length >= MAX_PHOTOS) { toast('الحد ' + MAX_PHOTOS + ' صورة لكل موقع'); return; }
+            const r = await shrinkPhoto(files[0]);
+            await photoDB.put(r);
+            q.photos = (q.photos || []).concat(r.id);
+            savePlaces();
+            if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+            toast('أُرفقت الصورة بـ«' + q.name + '»');
+            if (!sheet.hidden && sheet.querySelector('[data-act=cam]')) openPlace(q.id);
+          } catch (e) { toast('تعذّر حفظ الصورة: ' + (e.message || e), 4500); }
+        }),
         del: b => {
           if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'اضغط مجدداً للتأكيد'; return; }
           places = places.filter(x => x.id !== p.id);
           savePlaces();
+          if (ph.length) photoDB.del(ph).catch(() => {});
           closeSheet();
           if (S.target && S.target.id === p.id) { S.target = null; store.set('target', null); updateTarget(); }
           toast('تم الحذف');
         }
       });
+    fillThumbs($('#opThumbs'), ph, pid => photoViewer(ph, Math.max(0, ph.indexOf(pid)), p.name));
     fillElev(p);
   }
 
   function openPlaces() {
-    const arr = places.map(p => ({ p, d: S.me ? NC.distance(S.me, p) : null }))
+    const folders = placeFolders(), noF = places.filter(p => !p.folder).length;
+    if (placesFolder && !folders.includes(placesFolder)) placesFolder = null;
+    if (placesFolder === '' && (!noF || !folders.length)) placesFolder = null;
+    const shown = places.filter(p => placesFolder == null || (p.folder || '') === placesFolder);
+    const arr = shown.map(p => ({ p, d: S.me ? NC.distance(S.me, p) : null }))
       .sort((a, b) => (a.d != null && b.d != null) ? a.d - b.d : (b.p.t || 0) - (a.p.t || 0));
-    openSheet(sheetHead('مواقعي وحقولي') + fieldsSection() + '<h3 class="sh">الدبابيس <span class="muted">(' + places.length + ')</span></h3>' +
-      (places.length
+    const fchip = (f, label, n) => '<button class="chip' + ((f === '*' ? placesFolder == null : placesFolder === f) ? ' on' : '') + '" data-act="fsel" data-f="' + esc(f) + '">' + esc(label) + '<small>' + n + '</small></button>';
+    const fchips = folders.length ? '<div class="chips scrollx">' + fchip('*', 'الكل', places.length) +
+      folders.map(f => fchip(f, f, places.filter(p => p.folder === f).length)).join('') + (noF ? fchip('', 'بلا مجلد', noF) : '') + '</div>' : '';
+    const sub = p => [placesFolder == null && p.folder ? p.folder : '', p.photos && p.photos.length ? nPhotos(p.photos.length) : ''].filter(Boolean).join(' · ');
+    openSheet(sheetHead('مواقعي وحقولي ومساراتي') + fieldsSection() + '<h3 class="sh">الدبابيس <span class="muted">(' + places.length + ')</span></h3>' + fchips +
+      (shown.length
         ? '<div class="list">' + arr.map(({ p, d }) => '<button class="item" data-act="go" data-id="' + esc(p.id) + '"><span class="dot" style="background:' + (PIN_COLORS[p.color] || PIN_COLORS.green) + '"></span><span class="nm">' + esc(p.name) + '<small>' +
-          (d != null ? 'يبعد ' + NC.fmtDistance(d) + ' باتجاه ' + NC.cardinalTo(NC.bearing(S.me, p)) : '<span class="ltr">' + llText(p, 5) + '</span>') + '</small></span></button>').join('') +
-          '</div><div class="acts"><button class="btn sm ghost" data-act="exp">تصدير الكل (KMZ)</button></div>'
-        : '<p class="muted">لا توجد مواقع محفوظة بعد. اضغط مطولاً على أي نقطة في الخريطة ثم اختر «ضع دبوساً هنا».</p>'),
+          (d != null ? 'يبعد ' + NC.fmtDistance(d) + ' باتجاه ' + NC.cardinalTo(NC.bearing(S.me, p)) : '<span class="ltr">' + llText(p, 5) + '</span>') + (sub(p) ? ' · ' + esc(sub(p)) : '') + '</small></span></button>').join('') +
+          '</div><div class="acts"><button class="btn sm ghost" data-act="exp">' + (placesFolder == null ? 'تصدير الكل (KMZ)' : 'تصدير هذا المجلد (KMZ)') + '</button></div>'
+        : '<p class="muted">لا توجد مواقع محفوظة بعد. اضغط مطولاً على أي نقطة في الخريطة ثم اختر «ضع دبوساً هنا».</p>') +
+      tracksSection(),
       {
         go: b => {
           const p = places.find(x => x.id === b.dataset.id);
@@ -647,8 +1175,10 @@
           map.setView([p.lat, p.lng], Math.max(map.getZoom(), 17));
           openPlace(p.id);
         },
-        exp: exportPlaces,
-        ...fieldActs
+        fsel: b => { placesFolder = b.dataset.f === '*' ? null : b.dataset.f; openPlaces(); },
+        exp: () => exportPlaces(shown, placesFolder),
+        ...fieldActs,
+        ...trackActs
       });
   }
 
@@ -4813,10 +5343,31 @@
     const kml = NC.buildKML({ name: 'المهندس نرسيس — قياس', lines: [{ name: (M.area ? 'مساحة ' : 'مسافة ') + val, points: M.pts, closed: M.area }] });
     saveFile(kmzBlob([{ name: 'doc.kml', data: enc(kml) }]), 'narsis-measure-' + stamp() + '.kmz');
   }
-  function exportPlaces() {
-    if (!places.length) return;
-    const kml = NC.buildKML({ name: 'المهندس نرسيس — مواقعي', placemarks: places.map(p => ({ name: p.name, description: p.note, lat: p.lat, lng: p.lng, color: p.color })) });
-    saveFile(kmzBlob([{ name: 'doc.kml', data: enc(kml) }]), 'narsis-places-' + stamp() + '.kmz');
+  // المجلدات تصير مجلدات في Google Earth، والصور تُضمَّن في الملف وتظهر في نافذة كل دبوس
+  async function exportPlaces(list, folder) {
+    list = Array.isArray(list) ? list : places;
+    if (!list.length) return;
+    const files = [], placemarks = [];
+    let nph = 0;
+    if (list.some(p => p.photos && p.photos.length)) toast('جارٍ تجهيز الملف مع الصور…');
+    for (const p of list) {
+      let imgs = '';
+      for (const id of p.photos || []) {
+        try {
+          const r = await photoDB.get(id);
+          if (!r) continue;
+          const name = 'photos/' + id + '.jpg';
+          files.push({ name, data: new Uint8Array(await r.blob.arrayBuffer()) });
+          imgs += '<br><img src="' + name + '" width="480">';
+          nph++;
+        } catch (e) { /* صورة غير متاحة */ }
+      }
+      placemarks.push({ name: p.name, description: imgs ? esc(p.note || '') + imgs : p.note, lat: p.lat, lng: p.lng, color: p.color, folder: p.folder });
+    }
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — ' + (folder ? folder : folder === '' ? 'مواقع بلا مجلد' : 'مواقعي'), placemarks });
+    files.unshift({ name: 'doc.kml', data: enc(kml) });
+    saveFile(kmzBlob(files), 'narsis-places-' + (folder ? slugName(folder) + '-' : '') + stamp() + '.kmz');
+    if (nph) setTimeout(() => toast('الملف يضم ' + nPhotos(nph) + '، وتظهر في Google Earth عند الضغط على الدبوس.', 4500), 3600);
   }
 
   const inflateRaw = async u8 => {
@@ -4941,7 +5492,8 @@
     openSheet(sheetHead('المزيد <small class="muted">الإصدار ' + VERSION + '</small>') + '<div class="list">' +
       '<button class="item" data-act="imp"><span class="nm">استيراد ملف KMZ أو KML<small>من Google Earth أو Global Mapper أو أي تطبيق آخر</small></span></button>' +
       (importLayer.getLayers().length ? '<button class="item" data-act="clr"><span class="nm">إزالة الملفات المستوردة</span></button>' : '') +
-      '<button class="item" data-act="exp"' + (places.length ? '' : ' disabled') + '><span class="nm">تصدير كل مواقعي (KMZ)<small>' + places.length + ' موقع محفوظ</small></span></button>' +
+      '<button class="item" data-act="exp"' + (places.length ? '' : ' disabled') + '><span class="nm">تصدير كل مواقعي (KMZ)<small>' + places.length + ' موقع محفوظ، مع المجلدات والصور</small></span></button>' +
+      '<button class="item" data-act="track"><span class="nm">' + (T.on ? 'إنهاء تسجيل المسار' : 'تسجيل مسار المشي') + '<small>' + (T.on ? 'المسافة حتى الآن ' + NC.fmtDistance(T.dist) : 'يرسم طريقك ويحفظه، ويُصدَّر GPX وKMZ، وترجع إلى بدايته بالبوصلة') + '</small></span></button>' +
       install +
       '<button class="item" data-act="gemini"><span class="nm">المساعد الذكي Gemini<small>يشرح التحليل المفتوح ويجيب عن أسئلتك ويستعمل أدوات التطبيق، بمفتاحك من Google</small></span></button>' +
       '<button class="item" data-act="ee"><span class="nm">Google Earth Engine<small>نص جاهز للمربع الحالي: Sentinel-2 والغطاء الأرضي وتضمينات AlphaEarth</small></span></button>' +
@@ -4953,6 +5505,7 @@
         imp: () => { $('#fileIn').click(); closeSheet(); },
         clr: () => { importLayer.clearLayers(); $('#fabKmz').hidden = true; closeSheet(); toast('أُزيلت الملفات المستوردة'); },
         exp: () => { exportPlaces(); closeSheet(); },
+        track: () => { closeSheet(); if (T.on) trackFinish(); else trackStart(); },
         install: () => { const p = deferredPrompt; deferredPrompt = null; closeSheet(); if (p) p.prompt(); },
         uses: openUses,
         gemini: openGemini,
@@ -4972,6 +5525,7 @@
       '<li>زر السهم في رأس اللوحة يصغّرها لترى الخريطة كاملة، وزر العين يخفي الطبقة مؤقتاً.</li>' +
       '<li>في الاستوديو: «ارسم حقلاً» لتحصر الإحصاءات والسلسلة الزمنية والمناطق داخل حدود أرضك، و«فيلم زمني» يصنع GIF متحركاً للتغيّر عبر الأشهر، و«ثلاثي الأبعاد» يضع الطبقة فوق التضاريس.</li>' +
       '<li>أداة <b>القياس</b> تحسب المسافة والمساحة بالمتر المربع والدونم والهكتار.</li>' +
+      '<li>في شريط الهدف زر <b>الجرس</b>: صفير يتسارع واهتزاز كلما اقتربت، ونطق المسافة الباقية. ومن «المزيد» <b>سجّل مسار مشيك</b> واحفظه أو صدّره GPX. ولكل دبوس <b>مجلد وصور</b> تلتقطها في المكان.</li>' +
       '<li>«تحليل Surfer» من 500 م² إلى 5 كم: ست طبقات بأسلوب Satellite Map Analyzer وست خرائط Surfer لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو NDVI وNDWI وBSI أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك من ملف CSV.</li>' +
       '<li>صدّر النتائج بصيغة KMZ لـ Google Earth، أو XYZ لـ Surfer وGlobal Mapper.</li></ol>' +
       '<div class="honest"><b>بصراحة:</b> صور الأقمار الصناعية ترى سطح الأرض فقط: النبات والتربة والخطوط والتضاريس. لا ترى ما تحت التراب، ولا يوجد تطبيق هاتف يكشف الذهب أو الآثار المدفونة. والتنقيب عن الآثار دون ترخيص مخالف للقانون في سوريا ومعظم الدول.</div>' +
@@ -5008,6 +5562,16 @@
   addEventListener('offline', () => toast('أنت غير متصل. القياس والمواقع تعمل، أما الخرائط والتحليل فتحتاج الإنترنت.', 5000));
 
   /* ---------- البدء ---------- */
+  // تسجيل لم يُنهَ قبل إغلاق التطبيق: يعود متوقفاً مؤقتاً حتى يستأنفه المستخدم
+  {
+    const lv = store.get('trackLive', null);
+    if (lv && Array.isArray(lv.pts)) {
+      Object.assign(T, { on: true, paused: true, pts: lv.pts, t0: lv.t0 || Date.now(), dur: lv.dur || 0, dist: isFinite(lv.dist) ? lv.dist : trkLen(lv.pts), brk: true });
+      if (T.pts.length) drawLiveTrack();
+      renderTrackBar();
+      setTimeout(() => toast('تسجيل المسار متوقف مؤقتاً منذ أُغلق التطبيق. اضغط زر التشغيل في الشريط الأحمر للمتابعة، أو المربع لإنهائه وحفظه.', 7000), 1500);
+    }
+  }
   renderPlaces();
   fabState();
   renderCompass();

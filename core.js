@@ -604,14 +604,26 @@
       }
       s.push('</Folder>');
     }
+    s.push('<Style id="line"><LineStyle><color>ff8ed6f2</color><width>3</width></LineStyle><PolyStyle><color>338ed6f2</color></PolyStyle></Style>');
+    // الدبابيس التي لها مجلد تُجمع في Folder باسمه، فتظهر مرتبة في Google Earth
+    const groups = new Map();
     for (const p of doc.placemarks || []) {
-      s.push('<Placemark><name>' + xmlEsc(p.name) + '</name>');
-      if (p.description) s.push('<description>' + xmlEsc(p.description) + '</description>');
-      s.push('<styleUrl>#pin-' + (PIN_KML[p.color] ? p.color : 'green') + '</styleUrl><Point><coordinates>' + p.lng + ',' + p.lat + ',0</coordinates></Point></Placemark>');
+      const f = p.folder ? String(p.folder) : '';
+      if (!groups.has(f)) groups.set(f, []);
+      groups.get(f).push(p);
+    }
+    for (const [f, arr] of groups) {
+      if (f) s.push('<Folder><name>' + xmlEsc(f) + '</name>');
+      for (const p of arr) {
+        s.push('<Placemark><name>' + xmlEsc(p.name) + '</name>');
+        if (p.description) s.push('<description>' + xmlEsc(p.description) + '</description>');
+        s.push('<styleUrl>#pin-' + (PIN_KML[p.color] ? p.color : 'green') + '</styleUrl><Point><coordinates>' + p.lng + ',' + p.lat + ',0</coordinates></Point></Placemark>');
+      }
+      if (f) s.push('</Folder>');
     }
     for (const l of doc.lines || []) {
       const coords = l.points.map(q => q.lng + ',' + q.lat + ',0').join(' ');
-      s.push('<Placemark><name>' + xmlEsc(l.name) + '</name>' + (l.closed
+      s.push('<Placemark><name>' + xmlEsc(l.name) + '</name><styleUrl>#line</styleUrl>' + (l.closed
         ? '<Polygon><outerBoundaryIs><LinearRing><coordinates>' + coords + ' ' + l.points[0].lng + ',' + l.points[0].lat + ',0</coordinates></LinearRing></outerBoundaryIs></Polygon>'
         : '<LineString><coordinates>' + coords + '</coordinates></LineString>') + '</Placemark>');
     }
