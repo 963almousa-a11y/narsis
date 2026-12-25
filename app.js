@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.2';
+  const VERSION = '2.3';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -661,7 +661,7 @@
       : modeSel === 'ai'
         ? 'ذكاء Google Earth AI: تضمينات AlphaEarth من Google DeepMind (بصمة سنوية لكل 10 م من 2017 إلى 2025). ابحث عن أماكن تشبه نقطة تعرفها، وصنّف الأرض آلياً، واكشف ما تغيّر بين سنتين. بلا حساب، ويُنزّل نحو 2 إلى 10 ميغابايت لكل سنة في مربع 1 كم.'
       : modeSel === 'surfer'
-        ? 'طبقات ست بأسلوب Satellite Map Analyzer (المسح، عزل الأحمر، الحواف، خطوط التساوي، القيم القصوى، المطابقة) وست خرائط Surfer، لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو مؤشرات Sentinel-2 أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك الميدانية. كلها لسطح الأرض فقط.'
+        ? 'طبقات ست بأسلوب Satellite Map Analyzer (المسح، عزل الأحمر، الحواف، خطوط التساوي، القيم القصوى، المطابقة) وست خرائط Surfer، لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو مؤشر الرطوبة TWI أو مؤشرات Sentinel-2 أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك الميدانية (بالكريغنغ). كلها لسطح الأرض فقط.'
       : modeSel === 'studio'
         ? 'أرشيف Sentinel-2 بكل تواريخه: 12 تركيبة ألوان و35 مؤشراً ومعادلتك الخاصة، ومقارنة تاريخين وخريطة التغيّر، وسلسلة زمنية، وتصنيف ومناطق. مربعا 20 و50 كم يُقرآن بدقة أقل (40 و80 م) فيبقى التحميل خفيفاً.'
         : 'تباين وخضرة وحواف وانحدار وكنتور وجريان مياه وNDVI ورطوبة.';
@@ -693,6 +693,7 @@
       '<p class="muted" id="ctxElev">الارتفاع التقريبي: …</p>' +
       '<h3 style="font-size:15px;margin-top:14px">تحليل حول هذه النقطة</h3>' + sizeChips() +
       '<button class="btn" style="width:100%" data-act="analyze">حلّل هذا المربع</button>' +
+      '<button class="btn ghost" style="width:100%;margin-top:8px" data-act="basin">حوض التصريف وحصاد المياه من هنا</button>' +
       '<div class="grid2"><button class="btn ghost" data-act="pin">ضع دبوساً هنا</button><button class="btn ghost" data-act="target">اجعلها هدفاً</button>' +
       '<button class="btn ghost" data-act="measure">قِس من هنا</button><a class="btn ghost" href="' + gmaps(ll) + '" target="_blank" rel="noopener">خرائط Google</a></div>',
       {
@@ -702,6 +703,7 @@
         size: pickSize,
         mode: pickMode,
         analyze: () => runAnalysis(ll, curSize(), modeSel),
+        basin: () => runBasin(ll),
         pin: () => editPlace({ lat: ll.lat, lng: ll.lng }),
         target: () => setTarget({ lat: ll.lat, lng: ll.lng, name: title && title !== 'الإحداثيات المدخلة' ? title : 'نقطة محددة' }),
         measure: () => { closeSheet(); startMeasure(false); M.pts.push(ll); drawMeasure(); renderMeasurePanel(); }
@@ -891,7 +893,9 @@
     if (k === 5) return bar(NC.RAMP_ELEV, Math.round(st.min) + ' م', Math.round(st.max) + ' م') +
       '<p>الفاصل بين الخطوط <b>' + st.interval + ' م</b> · فرق الارتفاع <b>' + Math.round(st.max - st.min) + ' م</b></p><p>' + meta.read + '</p>';
     if (k === 6) return '<p>الاتجاه الرئيسي للجريان: <b>نحو ' + NC.cardinalTo(st.meanBearing) + '</b> (' + Math.round(st.meanBearing) + '°)</p>' +
-      '<p>أكبر نقطة تجمع تستقبل مياه الأمطار من نحو <b>' + areaText(st.catchment) + '</b>.</p>' + bar(NC.RAMP_WATER, 'جريان قليل', 'جريان كبير') + '<p>' + meta.read + '</p>';
+      (st.truncated ? '<p>أكبر نقطة تجمع (النقطة الزرقاء) تستقبل مياه الأمطار من <b>أكثر من ' + areaText(st.catchment) + '</b>: حوضها يمتد خارج المربع.</p>'
+        : '<p>أكبر نقطة تجمع (النقطة الزرقاء) تستقبل مياه الأمطار من نحو <b>' + areaText(st.catchment) + '</b>.</p>') +
+      '<p><button class="btn sm" data-act="basinOut">' + (st.truncated ? 'احسب حوضها كاملاً وسعة سد عندها' : 'احسب حوضها وسعة سد عندها') + '</button></p>' + bar(NC.RAMP_WATER, 'جريان قليل', 'جريان كبير') + '<p>' + meta.read + '</p>';
     return '<p>' + meta.read + '</p>';
   }
 
@@ -907,6 +911,7 @@
       if (A.inner) map.removeLayer(A.inner);
       if (A.sf) { sfDropAll(A); sfCloseViewer(); }
       if (A.ai && A.ai.refLayer) map.removeLayer(A.ai.refLayer);
+      if (A.bsg) map.removeLayer(A.bsg);
     }
     A = null;
     if (panelMode === 'analysis') hidePanel();
@@ -2791,8 +2796,8 @@
   }
 
   /* ---------- تحليل Surfer: شبكة UTM لقيمة Z، ثم ست طبقات بأسلوب Satellite Map Analyzer وست خرائط بأسلوب برنامج Surfer ---------- */
-  // Z: سطوع صورة القمر، أو الارتفاع ومشتقاته (الانحدار وTPI)، أو مؤشرات Sentinel-2، أو رادار Sentinel-1 وتغيّره بين تاريخين،
-  // أو مؤشر الأولوية المركب، أو قراءات ميدانية من ملف CSV تُحوَّل إلى شبكة بطريقة IDW. الشبكة على مربع UTM حقيقي بالأمتار
+  // Z: سطوع صورة القمر، أو الارتفاع ومشتقاته (الانحدار وTPI وTWI)، أو مؤشرات Sentinel-2، أو رادار Sentinel-1 وتغيّره بين تاريخين،
+  // أو مؤشر الأولوية المركب، أو قراءات ميدانية من ملف CSV تُحوَّل إلى شبكة بالكريغنغ أو IDW. الشبكة على مربع UTM حقيقي بالأمتار
   // حتى تفتح في Surfer كما هي، ثم تُرسم على الخريطة بتحويل خطي لكل نصف من المربع (المربع مائل قليلاً عن الشمال الحقيقي بزاوية تقارب الشبكة).
   // كل الطبقات تصف سطح الأرض فقط: الصور المرئية لا تحوي حرارة ولا عمقاً، ورادار C لا يخترق إلا سنتيمترات قليلة من التربة.
   const SF_SIX = [
@@ -2831,10 +2836,15 @@
     tpi: { name: 'الموضع الطبوغرافي TPI', grp: 'dem', unit: 'م', title: 'TPI (م)', hi: 'أعلى من جواره', lo: 'أخفض من جواره', dec: 2, clip: 1, minThr: 0.1, minSide: 150, scan: 'المسح الطبوغرافي',
       f: 'TPI = z − (1/N)·Σ z_j في جوار 150 م', src: 'من نموذج الارتفاع: الفرق عن متوسط الجوار',
       note: 'TPI موجب على التلال والحواف وسالب في الأودية والمنخفضات، بدقة نموذج الارتفاع (نحو 30 م).' },
+    twi: { name: 'مؤشر الرطوبة الطبوغرافي TWI', grp: 'dem', unit: '', title: 'TWI', hi: 'يتجمع فيه الماء أكثر', lo: 'أجف (حواف ومنحدرات)', dec: 1, clip: 1, minThr: 0.2, minSide: 150, scan: 'المسح الطبوغرافي',
+      f: 'TWI = ln(a ÷ tan β)', src: 'من نموذج الارتفاع: a المساحة المساهمة لكل متر عرض بتوزيع متعدد الاتجاهات (MFD)، وβ الانحدار',
+      note: 'TWI يبيّن أين يميل الجريان السطحي ورطوبة التربة القريبة من السطح إلى التجمع بحسب شكل الأرض وحده، فهو أعلى في بطون الأودية والمنخفضات. لا يقيس المياه الجوفية، ويتأثر بدقة نموذج الارتفاع (نحو 30 م)، والماء الآتي من خارج المربع لا يُحسب فتقل قيمه قرب الحافة العليا.' },
     ndvi: { name: 'NDVI النبات', grp: 's2', unit: '', title: 'NDVI', hi: 'نبات أكثف', lo: 'نبات أقل', dec: 3, clip: 1, minThr: 0.01, minSide: 200, scan: 'المسح الطيفي',
       f: 'NDVI = (B8 − B4) ÷ (B8 + B4)', note: 'NDVI يقيس كثافة النبات وحيويته على السطح. فروقه قد تعكس رطوبة التربة أو نوعها، ولا تكشف بنفسها ما تحت الأرض.' },
     ndwi: { name: 'NDWI الرطوبة', grp: 's2', unit: '', title: 'NDWI', hi: 'أرطب', lo: 'أجف', dec: 3, clip: 1, minThr: 0.01, minSide: 200, scan: 'المسح الطيفي',
       f: 'NDWI = (B8 − B11) ÷ (B8 + B11)', note: 'NDWI يقيس رطوبة النبات والطبقة السطحية من التربة (سنتيمترات)، لا المياه الجوفية.' },
+    mndwi: { name: 'MNDWI الماء المكشوف', grp: 's2', unit: '', title: 'MNDWI', hi: 'ماء أو سطح مبلل', lo: 'يابسة', dec: 3, clip: 1, minThr: 0.01, minSide: 200, scan: 'المسح الطيفي',
+      f: 'MNDWI = (B3 − B11) ÷ (B3 + B11)', note: 'MNDWI (Xu 2006) موجب غالباً فوق الماء المكشوف (برك وسدود ومجارٍ فيها ماء لحظة التصوير) وسالب فوق اليابسة والنبات. يرى سطح الماء فقط ولا يرى المياه الجوفية.' },
     bsi: { name: 'BSI التربة العارية', grp: 's2', unit: '', title: 'BSI', hi: 'تربة عارية أكثر', lo: 'غطاء أكثف', dec: 3, clip: 1, minThr: 0.01, minSide: 200, scan: 'المسح الطيفي',
       f: 'BSI = ((B11 + B4) − (B8 + B2)) ÷ ((B11 + B4) + (B8 + B2))', note: 'BSI يُبرز التربة المكشوفة والرسوبيات مقابل النبات.' },
     clay: { name: 'نسبة الطين', grp: 's2', unit: '', title: 'الطين B11/B12', hi: 'أعلى', lo: 'أقل', dec: 3, clip: 1, minThr: 0.005, minSide: 200, scan: 'المسح الطيفي',
@@ -2854,12 +2864,14 @@
     mix: { name: 'مؤشر الأولوية المركب', grp: 'mix', unit: '', title: 'مؤشر الأولوية P (0 إلى 1)', hi: 'أولوية أعلى', lo: 'أولوية أقل', dec: 2, clip: 0, minThr: 0.02, scan: 'المسح المركب',
       f: 'P = (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo) ÷ Σw', zg: 1,
       note: 'المؤشر يجمع تبايناً سطحياً من مصادر مختلفة: ارتفاعه يعني أن المكان يختلف عن محيطه أو تغيّر في أكثر من قياس، ولا يدل على شيء مدفون.' },
-    pts: { name: 'قراءاتي الميدانية', grp: 'pts', unit: '', title: 'القراءات الميدانية (IDW)', hi: 'أعلى', lo: 'أقل', dec: 2, clip: 0, minThr: 0, scan: 'مسح القراءات',
-      f: 'Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²', note: 'القيم بين النقاط تقدير بطريقة IDW وليست قياساً. الخرائط تصف قراءاتك كما هي.' }
+    pts: { name: 'قراءاتي الميدانية', grp: 'pts', unit: '', title: 'القراءات الميدانية', hi: 'أعلى', lo: 'أقل', dec: 2, clip: 0, minThr: 0, scan: 'مسح القراءات',
+      f: 'Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²', note: 'القيم بين النقاط تقدير (كريغنغ أو IDW) وليست قياساً. الخرائط تصف قراءاتك كما هي، وأماكن القراءات المتباعدة أقل ثقة (انظر خريطة خطأ الكريغنغ σ).' },
+    pse: { name: 'خطأ تقدير الكريغنغ σ', grp: 'pts', unit: '', title: 'σ الكريغنغ (بوحدة القراءات)', hi: 'تقدير أقل ثقة', lo: 'تقدير أوثق', dec: 2, clip: 0, minThr: 0, scan: 'مسح القراءات',
+      f: 'σ² = Σ λᵢ·γ(dᵢ₀) + μ', note: 'σ الانحراف المعياري المتوقع لخطأ التقدير بحسب نموذج المتغير وتوزيع قراءاتك: صفر عند كل قراءة ويكبر بالابتعاد عنها. حيث يكبر σ تحتاج الخريطة قراءات إضافية قبل الاعتماد عليها.' }
   };
-  const SF_GROUPS = [['صورة القمر', ['img']], ['نموذج الارتفاع', ['dem', 'slope', 'tpi']], ['Sentinel-2 (الطيف)', ['ndvi', 'ndwi', 'bsi', 'clay', 'iron']],
-    ['Sentinel-1 (الرادار)', ['vv', 'vh', 'pr', 'dvv']], ['الدمج والقراءات', ['mix', 'pts']]];
-  const SF_S2 = ['ndvi', 'ndwi', 'bsi', 'clay', 'iron'], SF_S1 = ['vv', 'vh', 'pr', 'dvv'], SF_DEMV = ['dem', 'slope', 'tpi'];
+  const SF_GROUPS = [['صورة القمر', ['img']], ['نموذج الارتفاع', ['dem', 'slope', 'tpi', 'twi']], ['Sentinel-2 (الطيف)', ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron']],
+    ['Sentinel-1 (الرادار)', ['vv', 'vh', 'pr', 'dvv']], ['الدمج والقراءات', ['mix', 'pts', 'pse']]];
+  const SF_S2 = ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron'], SF_S1 = ['vv', 'vh', 'pr', 'dvv'], SF_DEMV = ['dem', 'slope', 'tpi', 'twi'], SF_PTS = ['pts', 'pse'];
   const SF_W0 = { sar: 40, spec: 35, topo: 25 }, SF_WN = { sar: 'تغيّر الرادار', spec: 'الطيف NDVI/NDWI', topo: 'التضاريس TPI' };
   const SF_SARM = [1, 3, 6, 12];
   const sfWait = (S, v) => (SF_VARS[v].grp === 's2' || v === 'mix') && S.s2wait || (SF_VARS[v].grp === 's1' || v === 'mix') && S.s1wait;
@@ -2869,8 +2881,21 @@
   const sfFmt = (v, d) => { if (!Number.isFinite(v)) return '—'; const [i, f] = Math.abs(v).toFixed(d).split('.'); return (v < 0 && +Math.abs(v).toFixed(d) ? '-' : '') + i.replace(/\B(?=(\d{3})+$)/g, ',') + (f ? '.' + f : ''); };
   // علامة اتجاه يسارية حول الرقم داخل نص عربي حتى تبقى الإشارة (- + ± ×) والدرجة في مكانها؛ الوحدة العربية تبقى خارجها
   const sfIso = s => '‎' + s + '‎';
-  const sfZd = an => an.sf.v === 'pts' ? an.sf.ptsDec : SF_VARS[an.sf.v].dec;
-  const sfUnit = an => an.sf.v === 'pts' ? '' : SF_VARS[an.sf.v].unit;
+  const sfZd = an => an.sf.v === 'pts' ? an.sf.ptsDec : an.sf.v === 'pse' ? an.sf.pseDec : SF_VARS[an.sf.v].dec;
+  const sfUnit = an => SF_PTS.includes(an.sf.v) ? '' : SF_VARS[an.sf.v].unit;
+  // نموذج المتغير المطابَق بالأمتار (المدى والمسافات في الشبكة بوحدة التباعد h)
+  function sfVgmLine(an) {
+    const K = an.sf.krig, h = an.sq.h, m = K && K.vgm;
+    if (!m) return '';
+    const f = v => sfFmt(v, v === 0 ? 0 : Math.max(0, Math.min(6, 3 - Math.floor(Math.log10(Math.abs(v)) + 1e-9))));
+    // المعامل محسوب على مسافات بوحدة العقدة: c·(d ÷ h)^p = (c ÷ h^p)·d^p بالمتر
+    return m.model === 'lin' ? 'نموذج خطي: c₀ = ' + sfIso(f(m.c0)) + '، الميل ' + sfIso(f(m.c / h)) + ' لكل متر'
+      : m.model === 'pow' ? 'نموذج القوة γ = c₀ + c·dᵖ (d بالمتر): c₀ = ' + sfIso(f(m.c0)) + '، c = ' + sfIso(f(m.c / Math.pow(h, m.p))) + '، الأس p = ' + sfIso(m.p.toFixed(2)) + (m.p > 1.2 ? ' (تباين يتسارع مع المسافة: في القراءات اتجاه عام)' : '')
+      : 'نموذج ' + NC.VGM_NAME[m.model] + ': أثر الكتلة c₀ = ' + sfIso(f(m.c0)) + '، العتبة الجزئية c = ' + sfIso(f(m.c)) + '، المدى a = ' + sfIso(f(m.a * h)) + ' م';
+  }
+  const sfFormula = an => an.sf.v === 'pse' ? SF_VARS.pse.f : an.sf.v === 'pts' && an.sf.ptsMethod === 'krig' ? 'Z = Σ λᵢ·zᵢ ، Σ λᵢ = 1' : SF_VARS[an.sf.v].f;
+  // عنوان Z للطباعة والتصدير: القراءات تُسمّى بالطريقة المستعملة فعلاً
+  const sfTitle = an => an.sf.v === 'pts' ? 'القراءات الميدانية (' + (an.sf.ptsMethod === 'krig' ? 'كريغنغ' : 'IDW') + ')' : SF_VARS[an.sf.v].title;
   const sfName = (an, k) => (k < 10 ? '0' : '') + k + '-' + SF_ALL[k - 1].file + '-' + an.sf.v + '.png';
   function sfMeta(an, k) {
     const m = SF_ALL[k - 1];
@@ -2888,7 +2913,7 @@
     side = q.side;
     const bb = [[Math.min(...C.map(p => p.lat)), Math.min(...C.map(p => p.lng))], [Math.max(...C.map(p => p.lat)), Math.max(...C.map(p => p.lng))]];
     let v = store.get('sfVar', 'dem');
-    if (!SF_VARS[v] || v === 'pts' || side < (SF_VARS[v].minSide || 0)) v = side >= 150 ? 'dem' : 'img';
+    if (!SF_VARS[v] || SF_PTS.includes(v) || side < (SF_VARS[v].minSide || 0)) v = side >= 150 ? 'dem' : 'img';
     const sarM = SF_SARM.includes(store.get('sfSarM', 6)) ? store.get('sfSarM', 6) : 6;
     A = { id, mode: 'surfer', center: { lat: q.center.lat, lng: q.center.lng }, side, layers: {}, status: {}, err: {}, cur: 1, opacity: store.get('opacity', 0.85), sq: q,
       sf: { v, Z: {}, fail: {}, view: 0, gen: 0, w: Object.assign({}, SF_W0, store.get('sfW2', {})), sarM, last: { six: 1, sf: 7 } } };
@@ -2900,7 +2925,7 @@
     const an = A, S = an.sf, why = e => (e && e.message) || 'خطأ في الاتصال', wantDem = side >= 150, wantSat = side >= 200;
     if (!wantDem) for (const k of SF_DEMV) S.fail[k] = 'نموذج الارتفاع دقته نحو 30 م، فلا يصلح لمربع أصغر من 150 م.';
     if (!wantSat) for (const k of SF_S2.concat(SF_S1)) S.fail[k] = 'بكسل Sentinel عرضه 10 إلى 20 م، فلا يصلح لمربع أصغر من 200 م.';
-    S.fail.pts = 'استورد ملف قراءاتك من زر «قراءاتي CSV».';
+    S.fail.pts = S.fail.pse = 'استورد ملف قراءاتك من زر «قراءاتي CSV».';
     S.s2wait = S.s1wait = wantSat;
     // عند وصول صور Sentinel في الخلفية يُعاد حساب المؤشر المركب، ويُعاد بناؤه إن كان معروضاً
     const after = () => { if (A !== an) return; sfMixUpdate(an, S.v === 'mix' && !!S.a); if (an.mode === 'surfer' && panelMode === 'analysis') renderAnalysisPanel(); };
@@ -2919,6 +2944,7 @@
         S.Z.dem = Z;
         S.Z.slope = NC.terrainDerivatives(Z, q.G, q.h).slope;
         S.Z.tpi = NC.tpiGrid(Z, q.G, Math.max(2, Math.round(150 / q.h)));
+        S.Z.twi = NC.twiGrid(Z, q.G, q.h);
       } else for (const k of SF_DEMV) S.fail[k] = 'تعذّر تحميل بيانات الارتفاع: ' + why(rd.reason);
     }
     if (sfWait(S, S.v)) { const g = SF_VARS[S.v].grp; renderAnalysisPanel(); await Promise.all([g === 's1' ? null : s2p, g === 's2' ? null : s1p]); if (id !== runId) return; }
@@ -2936,8 +2962,8 @@
     }
     return { X, Y };
   }
-  async function sfLoadDEM(q) {
-    const c = q.center, ext = q.side * 1.15, z = NC.zoomForSide(c.lat, ext, Math.max(128, 2 * ext / q.h), 15), box = NC.squareBox(c, ext, z);
+  async function sfLoadDEM(q, zMax) {
+    const c = q.center, ext = q.side * 1.15, z = NC.zoomForSide(c.lat, ext, Math.max(128, 2 * ext / q.h), zMax || 15), box = NC.squareBox(c, ext, z);
     const m = await mosaic(box, DEM, true), d = m.ctx.getImageData(0, 0, m.w, m.h).data, G = q.G, nd = sfNodes(q, z), Z = new Float32Array(G * G);
     const el = (x, y) => { x = Math.min(m.w - 1, Math.max(0, x)); y = Math.min(m.h - 1, Math.max(0, y)); const i = (y * m.w + x) * 4; return NC.terrarium(d[i], d[i + 1], d[i + 2]); };
     for (let k = 0; k < G * G; k++) {
@@ -3042,7 +3068,7 @@
     S.Z.mix = NC.compositeIndex(parts, n); delete S.fail.mix;
     if (rebuild && S.v === 'mix') sfBuild();
   }
-  // ملف قراءات ميدانية → نقاط بإحداثيات الشبكة → شبكة IDW
+  // ملف قراءات ميدانية → نقاط بإحداثيات الشبكة → شبكة كريغنغ أو IDW (الأدق في التحقق المتقاطع)
   async function sfImportFile(file) {
     const an = A, S = an && an.mode === 'surfer' && an.sf;
     if (!S || !file) return;
@@ -3061,13 +3087,33 @@
     }
     if (pts.length < 3) return toast('النقاط داخل المربع أقل من 3 (خارجه ' + out + '). تأكد أن الملف لهذا الموقع، وأن الإحداثيات UTM من النطاق ' + q.zone + '.', 8000);
     S.pts = pts; S.ptsInfo = { n: pts.length, out, skipped: P.skipped || 0, kind: P.kind, name: file.name.length > 28 ? file.name.slice(0, 25) + '…' : file.name };
-    S.Z.pts = NC.idwGrid(pts, q.G, 2, 12);
-    const st = NC.gridStats(S.Z.pts), rg = st.max - st.min;
-    S.ptsDec = rg >= 100 ? 0 : rg >= 10 ? 1 : rg >= 1 ? 2 : 3; S.ptsThr = rg * 0.01;
-    delete S.fail.pts;
+    toast('جارٍ حساب الكريغنغ والتحقق المتقاطع…', 2500);
+    await tick(); await tick();
+    if (A !== an) return;
+    // كريغنغ عادي بنموذج متغير يطابَق آلياً، وIDW للمقارنة؛ التحقق المتقاطع يختار الأدق افتراضياً ويبقى الخيار للمستخدم
+    const pg = pts.map(p => ({ x: p.x, y: p.y, v: p.v })), vg = NC.variogram(pg), vgm = NC.fitVariogram(vg), kr = NC.krigeGrid(pg, q.G, vgm, 16);
+    S.krig = { vgm, bins: vg.bins, Z: kr.Z, S: kr.S, n: kr.n, cv: NC.crossValidate(pg, 'krig', { vgm }) };
+    S.idw = { Z: NC.idwGrid(pts, q.G, 2, 12), cv: NC.crossValidate(pg, 'idw') };
+    const ck = S.krig.cv, ci = S.idw.cv;
+    S.ptsMethod = ck && ci && ci.rmse < ck.rmse ? 'idw' : 'krig';
+    S.Z.pts = S.ptsMethod === 'krig' ? S.krig.Z : S.idw.Z;
+    S.Z.pse = S.krig.S;
+    const rgOf = Z => { const st = NC.gridStats(Z); return st.max - st.min; }, decOf = rg => rg >= 100 ? 0 : rg >= 10 ? 1 : rg >= 1 ? 2 : 3;
+    const rg = rgOf(S.Z.pts), rs = rgOf(S.Z.pse);
+    S.ptsDec = decOf(rg); S.ptsThr = rg * 0.01; S.pseDec = decOf(rs); S.pseThr = rs * 0.01;
+    delete S.fail.pts; delete S.fail.pse;
     S.v = 'pts';
     sfBuild();
-    toast('حُوّلت ' + pts.length + ' قراءة إلى شبكة IDW' + (out ? '، وتُركت ' + out + ' خارج المربع' : '') + '.', 5000);
+    toast('حُوّلت ' + pts.length + ' قراءة إلى شبكة ' + (S.ptsMethod === 'krig' ? 'كريغنغ' : 'IDW') + (ck && ci ? ' (الأدق في التحقق المتقاطع)' : '') + (out ? '، وتُركت ' + out + ' خارج المربع' : '') + '.', 5000);
+  }
+  function sfSetMethod(m) {
+    const an = A, S = an && an.sf;
+    if (!S || !S.krig || (m !== 'krig' && m !== 'idw') || S.ptsMethod === m) return;
+    S.ptsMethod = m;
+    S.Z.pts = m === 'krig' ? S.krig.Z : S.idw.Z;
+    const st = NC.gridStats(S.Z.pts);
+    S.ptsThr = (st.max - st.min) * 0.01;
+    if (S.v === 'pts') sfBuild(); else renderAnalysisPanel();
   }
   function sfAnalyse(an, Z) {
     const S = an.sf, V = SF_VARS[S.v], q = an.sq, G = q.G, st = NC.gridStats(Z), srt = Float32Array.from(Z).filter(v => !isNaN(v)).sort(), pq = f => srt[Math.floor(f * (srt.length - 1))];
@@ -3077,7 +3123,7 @@
     if (V.clip && srt.length > 100 && pq(0.99) - pq(0.01) > 1e-6) { lo = pq(0.01); hi = pq(0.99); }
     const range = st.max - st.min, iv = NC.niceInterval(hi - lo > 0 ? hi - lo : 1, 14), lv = NC.contourLevels(lo, hi, iv);
     const mj = lv.length >= 12 ? 5 : lv.length >= 6 ? 2 : 1, major = l => Math.round(l / iv) % mj === 0;
-    const minThr = S.v === 'pts' ? S.ptsThr : V.minThr, minCells = Math.max(4, Math.round(G * G / 5000));
+    const minThr = S.v === 'pts' ? S.ptsThr : S.v === 'pse' ? S.pseThr : V.minThr, minCells = Math.max(4, Math.round(G * G / 5000));
     const sigma = Math.max(4, (G - 1) / 10), res = NC.residualGrid(Z, G, sigma, 1.5, minThr);
     // موضع المنطقة = ذروتها (أقوى عقدة فيها)، فالانتقال إليها والجداول والعلامات تشير إلى نقطة داخلها فعلاً
     const geo = z => { const E = q.E0 + z.px * q.h, N = q.N1 - z.py * q.h; return Object.assign(z, { E, N, ll: NC.utmInverse(E, N, q.zone, q.south), area: z.n * q.h * q.h }); };
@@ -3393,7 +3439,11 @@
     if (V.grp === 's1' && S.s1) return [V.f, 'Sentinel-1 IW GRD (' + S.s1.plat + ') مسار ' + dirText(S.s1.dir) + ' ' + S.s1.orbit + ' · t₂ ' + d(S.s1.t2) + (S.s1.t1 ? ' · t₁ ' + d(S.s1.t1) : '') + ' · دقة نحو 10 م'];
     // سطر الأوزان العربي منفصل عن سطر المعادلات اللاتيني حتى لا يختلط ترتيب الاتجاهين
     if (S.v === 'mix') return [V.f, 'الأوزان: ' + (S.mixUsed || []).map(k => SF_WN[k] + ' ' + sfIso(String(S.w[k]))).join('، '), 'Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5     Ĩ_spec = min(|NDVI − 0.25| + |NDWI|, 1)     Ĩ_topo = min(|TPI|, 15) ÷ 15'];
-    if (S.v === 'pts' && S.ptsInfo) return [V.f, 'من ' + S.ptsInfo.n + ' قراءة في الملف ' + S.ptsInfo.name + ' (القوة 2، أقرب 12 نقطة)'];
+    if (SF_PTS.includes(S.v) && S.ptsInfo) {
+      const src = 'من ' + S.ptsInfo.n + ' قراءة في الملف ' + S.ptsInfo.name;
+      if (S.v === 'pse' || S.ptsMethod === 'krig') return [sfFormula(an), src + ' · كريغنغ عادي لأقرب 16 قراءة', sfVgmLine(an)];
+      return [V.f, src + ' (القوة 2، أقرب 12 نقطة)'];
+    }
     return V.f ? [V.f, V.src] : [V.src];
   }
   function sfSheet(an, k, mapCv, pic) {
@@ -3403,7 +3453,7 @@
     const T = (t, X, Y, s, o) => { o = o || {}; x.font = (o.b ? 'bold ' : '') + s + 'px ' + SF_FONT; x.direction = o.rtl ? 'rtl' : 'ltr'; x.textAlign = o.al || (o.rtl ? 'right' : 'left'); x.textBaseline = 'alphabetic'; x.fillStyle = o.c || '#1b2430'; x.fillText(t, X, Y); return x.measureText(t).width; };
     T('المهندس نرسيس · تحليل Surfer', R0, 62, 24, { rtl: 1, b: 1, c: '#8a6d1f' });
     T(k + ' · ' + meta.name, R0, 114, 42, { rtl: 1, b: 1, c: '#111' });
-    T('Z: ' + (S.v === 'pts' ? V.title : V.title) + ' · مربع ' + sideLabel(an.side) + ' · شبكة ' + sfIso(q.G + ' × ' + q.G) + ' عقدة كل ' + sfIso(sfFmt(q.h, sfDec(q.h))) + ' م', R0, 160, 24, { rtl: 1, c: '#3b4654' });
+    T('Z: ' + sfTitle(an) + ' · مربع ' + sideLabel(an.side) + ' · شبكة ' + sfIso(q.G + ' × ' + q.G) + ' عقدة كل ' + sfIso(sfFmt(q.h, sfDec(q.h))) + ' م', R0, 160, 24, { rtl: 1, c: '#3b4654' });
     T('WGS 84 / UTM ' + q.zone + (q.south ? 'S' : 'N') + ' (EPSG:' + q.epsg + ')    ' + llText(an.center, 5) + '    ' + new Date().toISOString().slice(0, 10), 60, 202, 21, { c: '#5b6675' });
     x.fillStyle = '#d9dee4'; x.fillRect(60, 222, SF_W - 120, 2);
     const mx = 170, my = 268, MF = SF_MF, cbX = mx + MF + 52;
@@ -3590,7 +3640,7 @@
     }
     const q = an.sq, row = (l, v) => '<tr><td>' + l + '</td><td><span class="ltr">' + v + '</span></td></tr>';
     h += '<details class="sfinfo"><summary>معلومات الشبكة والمعادلة</summary><table>' +
-      row('Z', esc(SF_VARS[S.v].f || SF_VARS[S.v].title)) + row('العقد', q.G + ' × ' + q.G) + row('التباعد', sfFmt(q.h, sfDec(q.h)) + ' m') + row('Easting', sfFmt(q.E0, 0) + ' – ' + sfFmt(q.E1, 0)) + row('Northing', sfFmt(q.N0, 0) + ' – ' + sfFmt(q.N1, 0)) +
+      row('Z', esc(sfFormula(an) || sfTitle(an))) + row('العقد', q.G + ' × ' + q.G) + row('التباعد', sfFmt(q.h, sfDec(q.h)) + ' m') + row('Easting', sfFmt(q.E0, 0) + ' – ' + sfFmt(q.E1, 0)) + row('Northing', sfFmt(q.N0, 0) + ' – ' + sfFmt(q.N1, 0)) +
       row('Z الأدنى / الأعلى', sfFmt(a.st.min, zd + 1) + ' / ' + sfFmt(a.st.max, zd + 1)) + row('المتوسط / الوسيط', sfFmt(a.st.mean, zd + 1) + ' / ' + sfFmt(a.st.med, zd + 1)) + row('الانحراف المعياري', sfFmt(a.st.sd, zd + 2)) +
       row('الإسقاط', 'WGS 84 / UTM ' + q.zone + (q.south ? 'S' : 'N') + ' · EPSG:' + q.epsg) + '</table></details>';
     return h;
@@ -3600,7 +3650,8 @@
     const S = an.sf, V = SF_VARS[S.v], out = [], seen = new Set(), d = s => fmtDate(s);
     if (V.grp === 's2' && S.s2) out.push('صورة Sentinel-2 بتاريخ ' + d(S.s2.date) + ' (' + S.s2.platform + ') · غيوم داخل المربع ' + Math.round(S.s2.cloud * 100) + '%' + (S.s2.filled > 0.005 ? '، ومُلئ ' + Math.round(S.s2.filled * 100) + '% من الشبكة من الجوار' : ''));
     if (V.grp === 's1' && S.s1) out.push('رادار ' + S.s1.plat + ' مسار ' + dirText(S.s1.dir) + ' ' + S.s1.orbit + ': t₂ ' + d(S.s1.t2) + (S.s1.t1 ? '، وt₁ ' + d(S.s1.t1) : ''));
-    if (S.v === 'pts' && S.ptsInfo) out.push(S.ptsInfo.n + ' قراءة من ' + S.ptsInfo.name + (S.ptsInfo.out ? ' · ' + S.ptsInfo.out + ' خارج المربع' : '') + (S.ptsInfo.skipped ? ' · ' + S.ptsInfo.skipped + ' سطر غير مقروء' : '') + ' · IDW بالقوة 2 لأقرب 12 نقطة');
+    if (SF_PTS.includes(S.v) && S.ptsInfo) out.push(S.ptsInfo.n + ' قراءة من ' + S.ptsInfo.name + (S.ptsInfo.out ? ' · ' + S.ptsInfo.out + ' خارج المربع' : '') + (S.ptsInfo.skipped ? ' · ' + S.ptsInfo.skipped + ' سطر غير مقروء' : '') +
+      (S.v === 'pse' || S.ptsMethod === 'krig' ? ' · كريغنغ عادي لأقرب 16 قراءة' : ' · IDW بالقوة 2 لأقرب 12 نقطة') + (S.krig && S.krig.n < S.ptsInfo.n ? ' · دُمجت ' + (S.ptsInfo.n - S.krig.n) + ' قراءة مكررة الموقع بمتوسطها' : ''));
     for (const v of ['img', 'dem', 'ndvi', 'vv', 'dvv', 'mix']) { const m = S.fail[v]; if (m && !S.Z[v] && !sfWait(S, v) && !seen.has(m)) { seen.add(m); out.push(m); } }
     if (S.s2wait || S.s1wait) out.push('جارٍ تحميل ' + [S.s2wait && 'Sentinel-2', S.s1wait && 'Sentinel-1'].filter(Boolean).join(' و') + ' في الخلفية…');
     return out.length ? '<p class="note">' + out.map(esc).join('<br>') + '</p>' : '';
@@ -3609,13 +3660,19 @@
     const an = A, S = an.sf, k = an.cur, meta = sfMeta(an, k), ly = an.layers[k], fail = an.status.all === 'fail', six = k <= 6, base = six ? 0 : 6, V = SF_VARS[S.v];
     const grp = '<div class="seg src" role="radiogroup" aria-label="مجموعة الخرائط">' + [['six', 'الطبقات الست'], ['sf', 'خرائط Surfer']].map(([g, l]) => { const on = (g === 'six') === six; return '<button data-act="sfGrp" data-g="' + g + '" class="' + (on ? 'on' : '') + '" role="radio" aria-checked="' + on + '"' + (fail ? ' disabled' : '') + '>' + l + '</button>'; }).join('') + '</div>';
     const strip = SF_ALL.slice(base, base + 6).map((m, i) => { const kk = base + i + 1, l = an.layers[kk]; return '<button data-act="sfLayer" data-k="' + kk + '" class="' + (k === kk ? 'on' : '') + (!l && !fail ? ' wait' : '') + '"' + (fail ? ' disabled' : '') + ' aria-pressed="' + (k === kk) + '"><b>' + kk + '</b><span>' + sfMeta(an, kk).short + '</span></button>'; }).join('');
-    const why = v => S.Z[v] ? '' : sfWait(S, v) ? ' (جارٍ التحميل…)' : v === 'pts' ? ' (استورد ملفاً)' : ' (غير متاح)';
+    const why = v => S.Z[v] ? '' : sfWait(S, v) ? ' (جارٍ التحميل…)' : SF_PTS.includes(v) ? ' (استورد ملفاً)' : ' (غير متاح)';
     const zsel = '<div class="sfz"><label for="sfZ">Z</label><select id="sfZ" data-input="sfVar" aria-label="المتغير Z"' + (fail ? ' disabled' : '') + '>' +
       SF_GROUPS.map(([gl, vs]) => '<optgroup label="' + gl + '">' + vs.map(v => '<option value="' + v + '"' + (S.v === v ? ' selected' : '') + (S.Z[v] ? '' : ' disabled') + '>' + SF_VARS[v].name + why(v) + '</option>').join('') + '</optgroup>').join('') +
       '</select><button class="btn sm ghost" data-act="sfImport"' + (fail ? ' disabled' : '') + '>قراءاتي CSV</button></div>';
     let extra = '';
     if (!fail && (V.grp === 's1' || S.v === 'mix') && an.side >= 200) extra += '<div class="sfz"><label for="sfM">t₁</label><select id="sfM" data-input="sfSarM" aria-label="صورة الرادار الأقدم للمقارنة">' + SF_SARM.map(m => '<option value="' + m + '"' + (S.sarM === m ? ' selected' : '') + '>قبل ' + (m === 1 ? 'شهر' : m === 12 ? 'سنة' : m + ' أشهر') + '</option>').join('') + '</select><span class="muted">مقارنة الرادار</span></div>';
     if (!fail && S.v === 'mix') extra += '<details class="sfw" open><summary>أوزان مؤشر الأولوية</summary>' + ['sar', 'spec', 'topo'].map(c => { const use = (S.mixUsed || []).includes(c); return '<div class="opac"><span>' + SF_WN[c] + '</span><input type="range" min="0" max="100" step="5" value="' + S.w[c] + '" data-input="sfW" data-v="' + c + '" aria-label="وزن ' + SF_WN[c] + '"' + (use ? '' : ' disabled') + '><span class="ltr">' + (use ? S.w[c] : '—') + '</span></div>'; }).join('') + '</details>';
+    if (!fail && SF_PTS.includes(S.v) && S.krig) {
+      const ck = S.krig.cv, ci = S.idw.cv, fe = x => '<span class="ltr">' + sfFmt(x, Math.min(6, S.ptsDec + 2)) + '</span>';
+      extra += '<div class="seg src" role="radiogroup" aria-label="طريقة الاستيفاء">' + [['krig', 'كريغنغ'], ['idw', 'IDW']].map(([m, l]) => '<button data-act="sfMethod" data-m="' + m + '" class="' + (S.ptsMethod === m ? 'on' : '') + '" role="radio" aria-checked="' + (S.ptsMethod === m) + '"' + (S.v === 'pse' ? ' disabled' : '') + '>' + l + '</button>').join('') + '</div>' +
+        '<p class="note">' + esc(sfVgmLine(an)) + (ck && ci ? '<br>التحقق المتقاطع (تُترك كل قراءة وتُقدَّر من البقية): متوسط الخطأ RMSE للكريغنغ ' + fe(ck.rmse) + ' ولـ IDW ' + fe(ci.rmse) + '، والأصغر أدق. ' +
+          (S.ptsMethod === (ck.rmse <= ci.rmse ? 'krig' : 'idw') ? 'المعروضة هي الأدق.' : 'المعروضة ليست الأدق لهذه القراءات.') : '<br>التحقق المتقاطع يحتاج 4 قراءات على الأقل.') + '</p>';
+    }
     let body;
     if (fail) body = '<p class="legend note">' + esc(S.fail.dem || '') + '<br>' + esc(S.fail.img || '') + '</p>';
     else if (!ly) body = '<div class="prog"><div class="spin"></div>' + (S.a ? 'جارٍ رسم الخريطة ' + k + '…' : sfWait(S, S.v) ? 'جارٍ تحميل صور Sentinel للمربع…' : 'جارٍ تحميل البيانات وبناء شبكة ' + an.sq.G + ' × ' + an.sq.G + ' عقدة…') + '</div>';
@@ -3662,7 +3719,7 @@
     const S = A && A.sf;
     if (!S || !SF_VARS[v] || S.v === v || !S.Z[v]) return;
     S.v = v;
-    if (v !== 'pts') store.set('sfVar', v);
+    if (!SF_PTS.includes(v)) store.set('sfVar', v);
     sfBuild();
   }
   function dlFile(blob, name) {
@@ -3695,7 +3752,7 @@
     const an = A;
     if (!an || !an.sf.ready) return;
     toast('جارٍ تجهيز الحزمة…');
-    const S = an.sf, a = S.a, q = an.sq, G = q.G, Z = S.Z[S.v], V = SF_VARS[S.v], tag = S.v, files = [], zd = sfZd(an);
+    const S = an.sf, a = S.a, q = an.sq, G = q.G, Z = S.Z[S.v], tag = S.v, files = [], zd = sfZd(an);
     for (let k = 1; k <= 12; k++) { const ly = an.layers[k]; if (ly && ly.blob) files.push({ name: sfName(an, k), data: new Uint8Array(await ly.blob.arrayBuffer()) }); }
     const prj = enc(NC.utmWKT(q.zone, q.south)), grd = (nm, A2) => files.push({ name: 'surfer/' + nm + '-' + tag + '.grd', data: enc(NC.surferGRD(A2, G, q.E0, q.E1, q.N0, q.N1)) }, { name: 'surfer/' + nm + '-' + tag + '.prj', data: prj });
     grd('grid', Z); grd('residual', a.res.R); grd('zscore', a.lz.z);
@@ -3712,7 +3769,16 @@
       for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const v = Z[j * G + i]; if (!(v > 0.65)) continue; const E = q.E0 + i * q.h, N = q.N1 - j * q.h, ll = NC.utmInverse(E, N, q.zone, q.south); hi.push(+E.toFixed(3) + ',' + +N.toFixed(3) + ',' + ll.lng.toFixed(7) + ',' + ll.lat.toFixed(7) + ',' + v.toFixed(3)); }
       files.push({ name: 'surfer/priority-above-0.65.csv', data: enc(hi.join('\n') + '\n') });
     }
-    if (S.v === 'pts' && S.pts) files.push({ name: 'surfer/readings.csv', data: enc(['easting,northing,value'].concat(S.pts.map(p => p.E.toFixed(3) + ',' + p.N.toFixed(3) + ',' + p.v)).join('\n') + '\n') });
+    if (SF_PTS.includes(S.v) && S.pts) files.push({ name: 'surfer/readings.csv', data: enc(['easting,northing,value'].concat(S.pts.map(p => p.E.toFixed(3) + ',' + p.N.toFixed(3) + ',' + p.v)).join('\n') + '\n') });
+    const K = SF_PTS.includes(S.v) && S.krig, cvTxt = K && K.cv && S.idw.cv ? 'RMSE الكريغنغ ' + sfFmt(K.cv.rmse, zd + 2) + ' وIDW ' + sfFmt(S.idw.cv.rmse, zd + 2) : '';
+    if (K) {
+      // تقارير Surfer المعتادة: المتغير التجريبي والنموذج، والتحقق المتقاطع لكل طريقة، وشبكة σ
+      files.push({ name: 'surfer/variogram.csv', data: enc(['lag_m,semivariance,pairs,model'].concat(K.bins.map(b => (b.h * q.h).toFixed(3) + ',' + +b.g.toPrecision(8) + ',' + b.n + ',' + +NC.vgmAt(K.vgm, b.h).toPrecision(8))).join('\n') + '\n') });
+      const cvCsv = cv => enc(['easting,northing,value,estimate,error'].concat(cv.res.map(r => (q.E0 + r.x * q.h).toFixed(3) + ',' + (q.N1 - r.y * q.h).toFixed(3) + ',' + r.v + ',' + +r.est.toPrecision(8) + ',' + +r.err.toPrecision(6))).join('\n') + '\n');
+      if (K.cv) files.push({ name: 'surfer/crossvalidation-kriging.csv', data: cvCsv(K.cv) });
+      if (S.idw.cv) files.push({ name: 'surfer/crossvalidation-idw.csv', data: cvCsv(S.idw.cv) });
+      if (S.v === 'pts') grd('kriging-sigma', K.S);
+    }
     const zrow = (z, i, kind) => [i + 1, z.sign > 0 ? 'high' : 'low', z.peak.toFixed(kind === 'z' ? 2 : zd + 2), Math.round(z.area), Math.round(z.E), Math.round(z.N), z.ll.lng.toFixed(7), z.ll.lat.toFixed(7)].join(',');
     files.push({ name: 'anomalies.csv', data: enc(['id,type,peak,area_m2,easting,northing,lon,lat'].concat(a.zones.map((z, i) => zrow(z, i))).join('\n') + '\n') });
     files.push({ name: 'zscore-zones.csv', data: enc(['id,type,peak_z,area_m2,easting,northing,lon,lat'].concat(a.z6.map((z, i) => zrow(z, i, 'z'))).join('\n') + '\n') });
@@ -3724,7 +3790,7 @@
       'الإسقاط: WGS 84 / UTM zone ' + q.zone + (q.south ? 'S' : 'N') + ' (EPSG:' + q.epsg + ') بالأمتار',
       'الشبكة: ' + G + ' × ' + G + ' عقدة، التباعد ' + q.h + ' م',
       'X (Easting): ' + q.E0 + ' – ' + q.E1 + '   Y (Northing): ' + q.N0 + ' – ' + q.N1,
-      'Z: ' + V.title,
+      'Z: ' + sfTitle(an),
     ].concat(srcL.map(s => '    ' + s), [
       'Z الأدنى ' + f(a.st.min, zd + 1) + ' · الأعلى ' + f(a.st.max, zd + 1) + ' · المتوسط ' + f(a.st.mean, zd + 1) + ' · الانحراف المعياري ' + f(a.st.sd, zd + 2),
       'الفاصل بين خطوط الكنتور: ' + f(a.iv, a.dec),
@@ -3739,7 +3805,11 @@
       'ملفات .prj: تعريف الإسقاط لبرامج GIS.',
       'surfer/points-' + tag + '.csv: كل العقد بالأعمدة easting,northing,lon,lat,z.',
       S.v === 'mix' ? 'surfer/priority-above-0.65.csv: العقد التي تجاوز فيها مؤشر الأولوية 0.65.' : '',
-      S.v === 'pts' ? 'surfer/readings.csv: قراءاتك بإحداثيات UTM.' : '',
+      SF_PTS.includes(S.v) ? 'surfer/readings.csv: قراءاتك بإحداثيات UTM.' : '',
+      K ? 'طريقة الشبكة: ' + (S.v === 'pse' ? 'خطأ الكريغنغ σ' : S.ptsMethod === 'krig' ? 'كريغنغ عادي لأقرب 16 قراءة' : 'IDW بالقوة 2 لأقرب 12 نقطة') + ' · ' + sfVgmLine(an).replace(/\u200e/g, '') : '',
+      K ? 'surfer/variogram.csv: المتغير التجريبي (المسافة بالمتر، γ، عدد الأزواج) مع قيمة النموذج المطابَق عند كل مسافة.' : '',
+      K && S.v === 'pts' ? 'surfer/kriging-sigma-pts.grd: الانحراف المعياري لخطأ الكريغنغ σ عند كل عقدة.' : '',
+      cvTxt ? 'surfer/crossvalidation-*.csv: التحقق المتقاطع بترك قراءة واحدة (التقدير − القراءة). ' + cvTxt + '، والأصغر أدق.' : '',
       'anomalies.csv: مناطق المتبقي المرقّمة في الخريطة 12. zscore-zones.csv: مناطق |Z| ≥ 2 المرقّمة في الطبقتين 5 و6.',
       '',
       'تنبيه: هذه الخرائط تصف سطح الأرض فقط (لون الصورة أو الارتفاع أو الطيف أو ارتداد الرادار أو قراءاتك)، ولا تكشف ما تحت الأرض.',
@@ -3762,7 +3832,7 @@
     const zs = six ? S.a.z6 : S.a.zones, u = sfUnit(an) ? ' ' + sfUnit(an) : '';
     const placemarks = [{ name: 'مركز التحليل', lat: an.center.lat, lng: an.center.lng, color: 'yellow' }]
       .concat(zs.slice(0, 9).map((z, i) => ({ name: (six ? 'منطقة ' : 'شذوذ ') + (i + 1) + ' · ' + (z.sign > 0 ? V.hi : V.lo) + ' ' + sfIso(six ? (z.peak > 0 ? '+' : '') + z.peak.toFixed(1) + 'σ' : (z.peak > 0 ? '+' : '') + sfFmt(z.peak, sfZd(an) + 1) + u), lat: z.ll.lat, lng: z.ll.lng, color: z.sign > 0 ? (six ? 'green' : 'red') : 'blue' })));
-    const kml = NC.buildKML({ name: 'المهندس نرسيس — تحليل Surfer ' + sideLabel(an.side), description: llText(an.center) + ' · Z: ' + V.title + ' · ' + new Date().toLocaleString('ar'), overlays, placemarks });
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — تحليل Surfer ' + sideLabel(an.side), description: llText(an.center) + ' · Z: ' + sfTitle(an) + ' · ' + new Date().toLocaleString('ar'), overlays, placemarks });
     files.unshift({ name: 'doc.kml', data: enc(kml) });
     saveFile(kmzBlob(files), 'narsis-surfer-' + stamp() + '.kmz');
   }
@@ -3804,7 +3874,10 @@
       '<p><b>Sentinel-1</b> (رادار، دقة نحو 10 م): ' + f('σ⁰(dB) = 10·log₁₀(σ⁰)') + ' بعد ترشيح Lee للضجيج المرقّط، ونسبة الاستقطاب ' + f('VH/VV = σ⁰VH − σ⁰VV') + ' بالديسيبل، والتغيّر الزمني ' + f('Δσ⁰ = σ⁰(t₂) − σ⁰(t₁)') +
         ' بين أحدث مرور ومرور من <b>المسار نفسه</b> قبل شهر أو 3 أو 6 أشهر أو سنة. الموجب خشونة جديدة أو حفر وركام أو بناء، والسالب تسوية أو رطوبة أو ماء.</p>' +
       '<p><b>مؤشر الأولوية المركب</b>: ' + f('P = (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo) ÷ Σw') + ' حيث ' + f('Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5') + ' و' + f('Z_Δ = (Δσ⁰ − μ_Δ) ÷ σ_Δ') + '، و' + f('Ĩ_spec = min(|NDVI − 0.25| + |NDWI|, 1)') + '، و' + f('Ĩ_topo = min(|TPI|, 15) ÷ 15') + '. الأوزان الافتراضية 40 و35 و25 وتعدّلها من اللوحة. ملف ZIP يضم نقاط الأولوية فوق 0.65 جاهزة لـ Surfer.</p>' +
-      '<p><b>قراءاتي الميدانية</b>: ملف CSV بأعمدة ' + f('lat,lon,value') + ' أو ' + f('easting,northing,value') + ' (UTM من نطاق المربع)، يُحوَّل إلى شبكة بطريقة IDW: ' + f('Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²') + ' لأقرب 12 نقطة.</p>' +
+      '<p><b>قراءاتي الميدانية</b>: ملف CSV بأعمدة ' + f('lat,lon,value') + ' أو ' + f('easting,northing,value') + ' (UTM من نطاق المربع)، مثل قراءات مقاومية أو مغناطيسية أو مناسيب الماء في الآبار. تُحوَّل إلى شبكة بطريقتين: ' +
+        '<b>الكريغنغ العادي</b> (الطريقة الافتراضية في Surfer): ' + f('Z = Σ λᵢ·zᵢ ، Σ λᵢ = 1') + ' بأوزان تُحسب من <b>المتغير</b> ' + f('γ(h) = Σ (zᵢ − zⱼ)² ÷ 2N(h)') + ' الذي يُطابَق آلياً بنموذج كروي أو أسي (أثر الكتلة c₀ والعتبة c والمدى a) أو خطي أو قوة ' + f('γ = c₀ + c·dᵖ') + ' (للقراءات ذات الاتجاه العام)، ومعه خريطة خطأ التقدير ' + f('σ') + '؛ و<b>IDW</b>: ' + f('Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²') + ' لأقرب 12 نقطة. ' +
+        '<b>التحقق المتقاطع</b> يترك كل قراءة ويقدّرها من البقية، ثم يقارن متوسط الخطأ RMSE للطريقتين ويعرض الأدق، ويمكنك التبديل بينهما.</p>' +
+      '<p><b>للمياه</b>: ' + f('TWI = ln(a ÷ tan β)') + ' مؤشر الرطوبة الطبوغرافي من نموذج الارتفاع (أين يتجمع الجريان السطحي)، و' + f('MNDWI = (B3 − B11) ÷ (B3 + B11)') + ' من Sentinel-2 للماء المكشوف على السطح. كلاهما يصف السطح، ولا يرى المياه الجوفية؛ لمعرفة ما تحت الأرض تحتاج قراءات ميدانية (سبر كهربائي أو آبار) تحوّلها هنا إلى خرائط.</p>' +
       '<h4>الطبقات الست</h4>' + SF_SIX.map((m, i) => '<p><b>' + (i + 1) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
       '<p>درجة الشذوذ في الطبقات 1 و5 و6: ' + f('Z = (V − μ_local) ÷ σ_local') + '، حيث ' + f('μ_local') + ' متوسط نافذة عرضها نحو خُمس الضلع، و' + f('σ_local') + ' الانحراف النموذجي للفروق المحلية (بعد طرح الميل العام) حتى لا يُخفي المعلَم الكبير نفسه. لتغيّر الرادار والمؤشر المركب تُحسب على كامل المربع ' + f('Z_Δ = (Δ − μ_Δ) ÷ σ_Δ') + ' كما في معادلة الفرق الزمني. البارز ما تجاوز ' + f('|Z| ≥ 2') + '.</p>' +
       '<h4>خرائط Surfer</h4>' + SF_LAYERS.map((m, i) => '<p><b>' + (i + 7) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
@@ -4281,7 +4354,7 @@
   function gmContextText() {
     const an = A;
     if (!an) return 'لا يوجد تحليل مفتوح الآن في التطبيق. مركز الخريطة: ' + llText(map.getCenter(), 5) + '.';
-    const mode = { surfer: 'تحليل Surfer', ai: 'Earth AI (تضمينات AlphaEarth)', studio: 'استوديو الأقمار (Sentinel-2/Sentinel-1)', geo: 'تحليل جيولوجي (Sentinel-2)' }[an.mode] || 'تحليل الأرض (صورة Esri ونموذج الارتفاع وSentinel-2)';
+    const mode = { basin: 'حوض التصريف وحصاد المياه (نموذج ارتفاع بدقة 30 م، SCS-CN، Kirpich)', surfer: 'تحليل Surfer', ai: 'Earth AI (تضمينات AlphaEarth)', studio: 'استوديو الأقمار (Sentinel-2/Sentinel-1)', geo: 'تحليل جيولوجي (Sentinel-2)' }[an.mode] || 'تحليل الأرض (صورة Esri ونموذج الارتفاع وSentinel-2)';
     const h = panel.querySelector('.ph .minsub'), leg = panel.querySelector('.legend');
     return 'سياق من التطبيق (لا يراه المستخدم):\n- نوع التحليل: ' + mode + '\n- مركز المربع: ' + llText(an.center, 5) + ' (UTM ' + NC.utmText(an.center) + ')\n- حجم المربع: ' + sideLabel(an.side) +
       '\n- الطبقة المعروضة: ' + (an.mode === 'ai' ? aiToolName(an) : h ? h.textContent : '—') + '\n- تاريخ اليوم: ' + new Date().toISOString().slice(0, 10) +
@@ -4484,7 +4557,7 @@
   }
   function openGemini() {
     if (!gm.key) return gmSettings(true);
-    const ctx = A ? ({ surfer: 'تحليل Surfer', ai: 'Earth AI', studio: 'استوديو الأقمار', geo: 'التحليل الجيولوجي' }[A.mode] || 'تحليل الأرض') + ' ' + sideLabel(A.side) : '';
+    const ctx = A ? ({ basin: 'حوض التصريف', surfer: 'تحليل Surfer', ai: 'Earth AI', studio: 'استوديو الأقمار', geo: 'التحليل الجيولوجي' }[A.mode] || 'تحليل الأرض') + ' ' + sideLabel(A.side) : '';
     openSheet(sheetHead('المساعد الذكي Gemini', '<button class="x" data-act="gmSet" aria-label="إعداد Gemini">' + I.sliders + '</button>') +
       '<div class="chips"><button class="chip' + (gm.attach && A ? ' on' : '') + '" data-act="gmAttach"' + (A ? '' : ' disabled') + '>أرفق ما على الشاشة<small>' + (A ? esc(ctx) + ' مع صورة' : 'لا يوجد تحليل مفتوح') + '</small></button>' +
       '<button class="chip' + (gm.search ? ' on' : '') + '" data-act="gmWeb">بحث Google<small>' + (gm.search ? 'مفعّل (بلا أدوات التطبيق)' : 'معطّل: يستعمل أدوات التطبيق') + '</small></button>' +
@@ -4580,6 +4653,7 @@
     if (A.mode === 'studio') return renderStudioPanel();
     if (A.mode === 'surfer') return renderSurferPanel();
     if (A.mode === 'ai') return renderAIPanel();
+    if (A.mode === 'basin') return renderBasinPanel();
     const defs = defsOf(A), meta = defs[A.cur - 1], ly = A.layers[A.cur];
     const strip = defs.map((m, i) => {
       const k = i + 1, st = A.status[m.src], ready = !!A.layers[k];
@@ -4609,6 +4683,221 @@
     panel.hidden = false;
     panel.classList.toggle('min', panelMin);
     layout();
+  }
+
+  /* ---------- v2.3 حوض التصريف وحصاد المياه ---------- */
+  // نوافذ تتسع ما دام الحوض يبلغ حافة البيانات، كلها شبكة 401 × 401 عقدة
+  const BS_WIN = [{ w: 4000, h: 10 }, { w: 10000, h: 25 }, { w: 24000, h: 60 }, { w: 48000, h: 120 }];
+  const BS_P = [25, 50, 75, 100], BS_H = [1, 2, 3, 5, 7, 10, 15], BS_THR = [1e5, 2.5e5, 5e5, 1e6, 2.5e6, 5e6, 1e7];
+  // رقم المنحنى CN لتربة المجموعة الهيدرولوجية C (جداول TR-55)
+  const BS_CN = [[91, 'أرض جرداء أو صخرية'], [90, 'عمراني'], [86, 'مراعٍ فقيرة أو شجيرات'], [84, 'حبوب بعلية'], [79, 'مراعٍ متوسطة'], [73, 'أحراج']];
+  const bsLL = (q, x, y) => NC.utmInverse(q.E0 + x * q.h, q.N1 - y * q.h, q.zone, q.south);
+  const bsPts = (q, pts) => pts.map(p => { const g = bsLL(q, p[0], p[1]); return [g.lat, g.lng]; });
+  const bsXY = (q, ll) => { const u = NC.toUTM(ll.lat, ll.lng); return [(u.E - q.E0) / q.h, (q.N1 - u.N) / q.h]; };
+  const sig2 = v => { if (!(v > 0)) return 0; const p = Math.pow(10, Math.floor(Math.log10(v)) - 1); return Math.round(v / p) * p; };
+  const bsArea = m2 => m2 >= 1e6 ? (m2 / 1e6).toFixed(m2 >= 1e8 ? 0 : m2 >= 1e7 ? 1 : 2) + ' كم²' : areaText(m2);
+  const bsVol = v => v >= 1e6 ? (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + ' مليون م³' : NC.fmtInt(sig2(v)) + ' م³';
+  const bsMin = m => m < 90 ? Math.round(m) + ' دقيقة' : (m / 60).toFixed(1) + ' ساعة';
+  const bsQ = v => v < 10 ? v.toFixed(1) : NC.fmtInt(sig2(v));
+  const kmlColor = (c, a) => (a || 'ff') + [2, 1, 0].map(i => Math.round(c[i]).toString(16).padStart(2, '0')).join('');
+  // حلقات مضلع من قناع ثنائي: خط التساوي 0.5 بعد إحاطة القناع بإطار صفري
+  function bsRings(mask, G) {
+    const P = G + 2, Mf = new Float32Array(P * P);
+    for (let i = 0; i < G * G; i++) if (mask[i]) Mf[(((i / G) | 0) + 1) * P + (i % G) + 1] = 1;
+    return NC.chainIsolines(NC.isolines(Mf, P, [0.5])).filter(c => c.closed && c.pts.length > 3).map(c => c.pts.map(p => [p[0] - 1, p[1] - 1]));
+  }
+  const bsStreamColor = (o, mx) => NC.RAMP_WATER(Math.min(1, 0.3 + 0.7 * o / Math.max(1, mx)));
+
+  async function runBasin(ll) {
+    closeSheet();
+    if (M.on) { M.on = false; M.pts = []; measureLayer.clearLayers(); setNav(null); }
+    pick = null;
+    clearAnalysis();
+    panelMin = false;
+    const P0 = store.get('bsP', 50), CN0 = store.get('bsCN', 86);
+    A = { id: runId, mode: 'basin', center: { lat: ll.lat, lng: ll.lng }, side: BS_WIN[0].w, layers: {}, status: {}, err: {}, cur: 0, opacity: store.get('opacity', 0.85),
+      bs: { tap: { lat: ll.lat, lng: ll.lng }, msg: 'جارٍ تحميل الارتفاعات وتتبّع مسارات الجريان…', P: BS_P.includes(P0) ? P0 : 50, CN: BS_CN.some(c => c[0] === CN0) ? CN0 : 86, H: -1 } };
+    A.bsg = L.layerGroup().addTo(map);
+    const an = A, X = an.bs;
+    L.circleMarker([ll.lat, ll.lng], { radius: 6, color: '#1d1606', weight: 2, fillColor: '#f2d68e', fillOpacity: 1, interactive: false }).addTo(an.bsg);
+    panelMode = 'analysis';
+    renderAnalysisPanel();
+    const why = e => (e && e.message) || 'خطأ في الاتصال';
+    let at = ll, q, Z, B;
+    try {
+      for (let wi = 0; wi < BS_WIN.length; wi++) {
+        const W = BS_WIN[wi];
+        if (wi) { X.msg = 'الحوض أوسع من ' + sideLabel(BS_WIN[wi - 1].w) + '؛ جارٍ تحميل مربع ' + sideLabel(W.w) + ' بدقة ' + W.h + ' م…'; an.side = W.w; renderAnalysisPanel(); }
+        q = NC.utmSquare(at, W.w, W.h);
+        Z = await sfLoadDEM(q, 13);
+        if (A !== an) return;
+        await tick();
+        const o = bsXY(q, at);
+        // في النافذة الأولى يُلتقط المصب إلى أكبر تجمع ضمن 60 م، ثم يبقى في مكانه تقريباً
+        B = NC.basinAnalysis(Z, q.G, q.h, o[0], o[1], { snap: wi ? 1 : Math.round(60 / q.h) });
+        if (!wi && B.area < 5e4) {
+          // النقطة بعيدة عن المجرى: يُبحث ضمن 150 م، وتُقبل النتيجة إن كبر الحوض كثيراً
+          const B2 = NC.basinAnalysis(Z, q.G, q.h, o[0], o[1], { snap: Math.round(150 / q.h) });
+          if (B2.area > 4 * B.area) { B = B2; X.snapR = 150; }
+        }
+        at = bsLL(q, B.outlet.x, B.outlet.y);
+        if (!wi) { X.q0 = q; X.Z0 = Z; X.B0 = B; X.outLL = at; }
+        if (wi === 1) { X.q1 = q; X.Z1 = Z; X.B1 = B; }
+        X.win = wi;
+        if (!B.touchesEdge) break;
+        await tick();
+        if (A !== an) return;
+      }
+      // عتبة المجاري تكبر مع الحوض حتى تبقى الشبكة مقروءة (نحو 300 عتبة في الحوض)
+      const thr = BS_THR.find(t => t >= B.area / 300) || BS_THR[BS_THR.length - 1];
+      if (thr > 1e5) B = NC.basinAnalysis(Z, q.G, q.h, B.outlet.x, B.outlet.y, { streamArea: thr });
+      X.q = q; X.B = B; an.side = q.side;
+      an.center = { lat: X.outLL.lat, lng: X.outLL.lng };
+      X.moved = NC.distance(X.tap, X.outLL);
+      X.ringLL = bsPts(q, B.ring);
+      X.pathLL = bsPts(q, B.path);
+      X.maxO = 1;
+      const byO = {};
+      for (const s of B.streams) { (byO[s.o] = byO[s.o] || []).push(bsPts(q, s.pts)); if (s.o > X.maxO) X.maxO = s.o; }
+      X.strLL = Object.keys(byO).map(Number).sort((a, b) => a - b).map(o => ({ o, parts: byO[o] }));
+      // منحنى السعة على شبكة 10 م حول المصب؛ إن تجاوزت البحيرة المربع يُكمَل على مربع 10 كم بدقة 25 م
+      X.msg = 'جارٍ حساب سعة سد عند المصب…';
+      renderAnalysisPanel();
+      await tick();
+      if (A !== an) return;
+      const rows = [];
+      for (const r of NC.reservoirCurve(X.Z0, X.q0.G, X.q0.h, X.B0, BS_H).rows) { r.q = X.q0; r.Z = X.Z0; rows.push(r); }
+      const last = rows[rows.length - 1];
+      if (last && last.spill === 'edge') {
+        if (!X.q1) {
+          X.q1 = NC.utmSquare(X.outLL, BS_WIN[1].w, BS_WIN[1].h);
+          X.Z1 = await sfLoadDEM(X.q1, 13);
+          if (A !== an) return;
+          const o = bsXY(X.q1, X.outLL);
+          X.B1 = NC.basinAnalysis(X.Z1, X.q1.G, X.q1.h, o[0], o[1], { snap: 1 });
+        }
+        rows.pop();
+        for (const r of NC.reservoirCurve(X.Z1, X.q1.G, X.q1.h, X.B1, BS_H.filter(H => H >= last.H)).rows) { r.q = X.q1; r.Z = X.Z1; r.coarse = true; rows.push(r); }
+      }
+      for (const r of rows) if (r.crest != null && !r.spill) r.fill = NC.damFill(r.Z, r.q.G, r.q.h, r);
+      X.rows = rows;
+      X.H = rows.findIndex(r => r.fill && r.volume > 0 && r.H >= 3);
+      if (X.H < 0) X.H = rows.findIndex(r => r.fill && r.volume > 0);
+    } catch (e) {
+      if (A === an) { X.err = 'تعذّر تحميل بيانات الارتفاع: ' + why(e); renderAnalysisPanel(); }
+      return;
+    }
+    bsDraw();
+    renderAnalysisPanel();
+    const tb = $('#targetBar'), tbH = tb && !tb.hidden ? tb.offsetHeight + 8 : 0;
+    map.fitBounds(L.latLngBounds(X.ringLL.concat([[X.tap.lat, X.tap.lng]])), { paddingTopLeft: [16, topH() + tbH + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 17 });
+  }
+
+  function bsDraw() {
+    const an = A, X = an && an.bs;
+    if (!X || !X.B) return;
+    an.bsg.clearLayers();
+    L.polygon(X.ringLL, { color: '#f2d68e', weight: 2.5, fillColor: '#4dabf7', fillOpacity: 0.1, interactive: false }).addTo(an.bsg);
+    for (const s of X.strLL) L.polyline(s.parts, { color: rgb(bsStreamColor(s.o, X.maxO)), weight: 1 + 1.2 * s.o, opacity: 0.95, interactive: false }).addTo(an.bsg);
+    L.polyline(X.pathLL, { color: '#ffffff', weight: 2, dashArray: '6 7', opacity: 0.9, interactive: false }).addTo(an.bsg);
+    const r = X.rows && X.rows[X.H];
+    if (r && r.mask) {
+      if (!r.lakeLL) r.lakeLL = bsRings(r.mask, r.q.G).map(g => bsPts(r.q, g));
+      if (r.lakeLL.length) L.polygon(r.lakeLL, { color: '#7fd3ff', weight: 1.5, fillColor: '#1c7ed6', fillOpacity: 0.55, fillRule: 'evenodd', interactive: false }).addTo(an.bsg);
+      L.polyline(bsPts(r.q, r.ends), { color: '#ff5a4f', weight: 5, opacity: 0.95, lineCap: 'round', interactive: false }).addTo(an.bsg);
+    }
+    L.circleMarker([X.outLL.lat, X.outLL.lng], { radius: 7, color: '#fff', weight: 2.5, fillColor: '#0a32aa', fillOpacity: 0.95, interactive: false }).addTo(an.bsg);
+    L.circleMarker([X.tap.lat, X.tap.lng], { radius: 5, color: '#1d1606', weight: 2, fillColor: '#f2d68e', fillOpacity: 1, interactive: false }).addTo(an.bsg);
+  }
+
+  // نص النتائج: يُعرض في اللوحة ويُرسل سياقاً لـ Gemini ويُكتب في وصف KMZ
+  function bsSummary(X) {
+    const B = X.B, R = NC.scsRunoff(X.P, X.CN), vol = R.Q / 1000 * B.area;
+    return { B, R, vol, qp: NC.scsPeak(B.area / 1e6, R.Q, B.tc), cover: (BS_CN.find(c => c[0] === X.CN) || [0, ''])[1] };
+  }
+  function renderBasinPanel() {
+    const an = A, X = an.bs;
+    let body, minsub = 'حوض التصريف';
+    if (X.err) body = '<p class="legend note">' + esc(X.err) + '</p>';
+    else if (!X.rows) body = '<div class="prog"><div class="spin"></div>' + X.msg + '</div>';
+    else {
+      const { B, R, vol, qp, cover } = bsSummary(X), trunc = B.touchesEdge, more = trunc ? ' أو أكثر' : '';
+      minsub = bsArea(B.area) + more;
+      const tr = (k, v) => '<tr><td>' + k + '</td><td><b>' + v + '</b></td></tr>', fx = (v, d) => isFinite(v) ? v.toFixed(d) : '—';
+      const shape = !isFinite(B.rf) ? '' : B.rf < 0.3 ? 'حوض مستطيل: ذروة الفيضان أهدأ وتتأخر' : B.rf > 0.5 ? 'حوض مستدير: الفيضان يصل سريعاً وبذروة حادة' : 'شكل متوسط';
+      const age = !isFinite(B.hi) ? '' : B.hi > 0.6 ? 'تضاريس فتية والتعرية نشطة' : B.hi < 0.35 ? 'تضاريس هرمة مستوية غالباً' : 'تضاريس ناضجة';
+      const stats = '<table class="bt">' + tr('مساحة الحوض', bsArea(B.area) + more) + tr('المحيط', NC.fmtDistance(B.perimeter) + more) +
+        tr('أطول مسار جريان', NC.fmtDistance(B.L) + more + ' · ميله ' + (B.S * 100).toFixed(1) + '%') +
+        tr('الارتفاع', NC.fmtInt(B.zmin) + ' إلى ' + NC.fmtInt(B.zmax) + ' م (الفرق ' + NC.fmtInt(B.relief) + ' م)') +
+        tr('متوسط انحدار الأرض', B.slopeDeg.toFixed(1) + '°') + tr('زمن التركيز (Kirpich)', bsMin(B.tc) + more) +
+        tr('رتبة المجرى الرئيسي', B.order ? B.order + ' (Strahler، عتبة ' + bsArea(B.thrArea) + ')' : 'لا مجرى: الحوض أصغر من عتبة ' + bsArea(B.thrArea)) + tr('كثافة التصريف', fx(B.dd, 2) + ' كم/كم²') +
+        tr('معامل الشكل', fx(B.rf, 2) + (shape ? ' · ' + shape : '')) + tr('معامل الاندماج', fx(B.kc, 2)) + tr('التكامل الهبسومتري', fx(B.hi, 2) + (age ? ' · ' + age : '')) + '</table>';
+      const chips = (act, list, cur, lab) => '<div class="chips scrollx" role="radiogroup">' + list.map(([v, t]) => '<button class="chip' + (v === cur ? ' on' : '') + '" data-act="' + act + '" data-v="' + v + '" role="radio" aria-checked="' + (v === cur) + '">' + t + '<small>' + lab(v) + '</small></button>').join('') + '</div>';
+      const storm = '<h3 class="bsh">عاصفة مطرية</h3>' + chips('bsP', BS_P.map(v => [v, v + ' مم']), X.P, v => v >= 75 ? 'عاصفة قوية' : v >= 50 ? 'غزيرة' : 'متوسطة') +
+        chips('bsCN', BS_CN.map(([v, t]) => [v, t]), X.CN, v => 'CN ' + v) +
+        '<p>من مطرة <b>' + X.P + ' مم</b> على «' + cover + '»: يجري <b>' + R.Q.toFixed(1) + ' مم</b> (' + Math.round(100 * R.Q / X.P) + '% من المطر) أي نحو <b>' + bsVol(vol) + more + '</b> تصل المصب' +
+        (R.Q > 0 ? '، بذروة تصريف تقديرية <b>' + bsQ(qp) + ' م³/ث</b>' : '') + '. الفاقد الأولي قبل بدء الجريان ' + R.Ia.toFixed(0) + ' مم.</p>';
+      const sel = X.rows[X.H], wer = v => v < 1 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : v.toFixed(0);
+      const cell = r => r.open ? '<td colspan="3">الوادي مفتوح: الأرض لا تبلغ هذا المنسوب على الجانبين' + (r.coarse ? ' ضمن 5 كم' : ' ضمن 2 كم') + '</td>'
+        : r.spill === 'saddle' ? '<td colspan="3">يفيض الماء من سرج إلى وادٍ مجاور قبل هذا المنسوب (يلزم سد جانبي)</td>'
+          : r.spill === 'edge' ? '<td colspan="3">البحيرة أطول من البيانات المحمّلة (أكثر من 5 كم)</td>'
+            : !(r.volume > 0) ? '<td colspan="3">لا تتكوّن بحيرة: لا أرض أخفض من المنسوب خلف السد</td>'
+              : '<td>' + NC.fmtDistance(r.crest) + '</td><td>' + bsVol(r.volume) + '</td><td>' + (r.fill > 0 ? wer(r.volume / r.fill) : '—') + '</td>';
+      const res = '<h3 class="bsh">سد عند المصب لحصاد المياه</h3><table class="bt bsr"><tr><th>ارتفاع السد</th><th>طوله</th><th>السعة</th><th>ماء:ردم</th></tr>' +
+        X.rows.map((r, i) => '<tr><td>' + (r.mask && r.volume > 0 ? '<button class="chip' + (i === X.H ? ' on' : '') + '" data-act="bsH" data-i="' + i + '" aria-pressed="' + (i === X.H) + '">' + r.H + ' م</button>' : r.H + ' م') + '</td>' + cell(r) + '</tr>').join('') + '</table>' +
+        (sel && sel.mask && sel.volume > 0 ? '<p>سد بارتفاع <b>' + sel.H + ' م</b> (الخط الأحمر): طوله ' + NC.fmtDistance(sel.crest) + '، يحجز بحيرة مساحتها <b>' + bsArea(sel.area) + '</b> وسعتها <b>' + bsVol(sel.volume) + '</b>، بردم ترابي تقريبي ' + bsVol(sel.fill) + ' (ماء:ردم ' + wer(sel.volume / sel.fill) + '). ' +
+          (vol > 0 ? (vol >= sel.volume ? 'مطرة ' + X.P + ' مم تملؤه وتفيض.' : 'مطرة ' + X.P + ' مم تملأ نحو ' + Math.max(1, Math.round(100 * vol / sel.volume)) + '% منه.') : 'هذه المطرة لا تولّد جرياناً على هذا الغطاء.') +
+          (sel.coarse ? ' (حُسب على مربع 10 كم بدقة 25 م لأن البحيرة طويلة.)' : '') + '</p>' : '');
+      const notes = [];
+      if (trunc) notes.push('الحوض أوسع من مربع ' + sideLabel(BS_WIN[BS_WIN.length - 1].w) + ': الأرقام المعلّمة «أو أكثر» حدود دنيا.');
+      if (X.moved > 15) notes.push('نُقل المصب ' + NC.fmtDistance(X.moved) + ' من نقطتك إلى أقرب مجرى (أكبر تجمع للمياه ضمن ' + (X.snapR || 60) + ' م).');
+      if (B.area < 5e4) notes.push('الحوض صغير جداً: غالباً لم تقع النقطة على مجرى. اضغط مطولاً أقرب إلى خط الوادي وأعد الحساب.');
+      if (!X.rows.some(r => r.mask && r.volume > 0)) notes.push('لا تتكوّن بحيرة خلف سد هنا: النقطة على سفح أو في سهل مفتوح.');
+      if (R.Q > 0) notes.push('ذروة التصريف بالمخطط المثلثي لـ SCS، بافتراض أن المطرة تهطل في مدة قصيرة قريبة من زمن التركيز (' + bsMin(B.tc) + ')؛ إن طال هطولها فالذروة أقل.');
+      notes.push('ماء:ردم = سعة البحيرة ÷ حجم ردم سد ترابي تقريبي (قمة 3 م، ميول 3:1 و2.5:1، هامش أمان 1 م). كلما كبرت كان الموقع أوفر؛ استعملها للمقارنة بين المواقع لا للتصميم.');
+      notes.push('نموذج الارتفاع دقته نحو 30 م، والجريان بطريقة SCS-CN لتربة المجموعة C وزمن التركيز بمعادلة Kirpich: أرقام للتخطيط الأولي، ويلزم رفع مساحي وبيانات أمطار محلية قبل أي تصميم.');
+      body = '<div class="legend"><div class="big">' + bsArea(B.area) + more + '</div><div class="subv">مساحة ما يصب في النقطة الزرقاء' + (B.order ? ' · رتبة ' + B.order : '') + ' · ' + NC.fmtDistance(B.L) + ' أطول مسار</div>' +
+        stats + storm + res + notes.map(t => '<p class="note">' + t + '</p>').join('') + '</div>';
+    }
+    panel.innerHTML = '<div class="ph"><h2>حوض التصريف <small class="ltr coords">' + llText(an.center, 5) + '</small><small class="minsub">' + minsub + '</small></h2>' + headBtns() + '<button class="x" data-act="aClose" aria-label="إغلاق التحليل">' + I.close + '</button></div>' + body +
+      '<div class="acts"><button class="btn sm" data-act="bsKmz"' + (X.rows ? '' : ' disabled') + '>تصدير KMZ</button><button class="btn sm ghost" data-act="bsCsv"' + (X.rows ? '' : ' disabled') + '>CSV</button>' +
+      '<button class="btn sm ghost" data-act="gmAsk"' + (X.rows ? '' : ' disabled') + '>اسأل Gemini</button><button class="btn sm ghost" data-act="bsSave"' + (X.rows ? '' : ' disabled') + '>احفظ المصب</button></div>';
+    panel.hidden = false;
+    panel.classList.toggle('min', panelMin);
+    layout();
+  }
+
+  function bsKmz() {
+    const X = A && A.bs;
+    if (!X || !X.rows) return;
+    const { B, R, vol } = bsSummary(X), pts = a => a.map(p => ({ lat: p[0], lng: p[1] })), lines = [];
+    lines.push({ name: 'حدود الحوض · ' + bsArea(B.area), points: pts(X.ringLL), closed: true, style: { line: 'ff8ed6f2', width: 3, poly: '22f7ab4d' },
+      description: 'المساحة ' + bsArea(B.area) + ' · أطول مسار ' + NC.fmtDistance(B.L) + ' · زمن التركيز ' + bsMin(B.tc) + ' · مطرة ' + X.P + ' مم (CN ' + X.CN + '): جريان ' + R.Q.toFixed(1) + ' مم = ' + bsVol(vol) });
+    for (const s of X.strLL) lines.push({ name: 'مجاري الرتبة ' + s.o, parts: s.parts.map(pts), style: { line: kmlColor(bsStreamColor(s.o, X.maxO)), width: 1 + s.o } });
+    lines.push({ name: 'أطول مسار جريان · ' + NC.fmtDistance(B.L), points: pts(X.pathLL), style: { line: 'ffffffff', width: 2 } });
+    for (const r of X.rows) {
+      if (!r.mask) continue;
+      if (!r.lakeLL) r.lakeLL = bsRings(r.mask, r.q.G).map(g => bsPts(r.q, g));
+      const big = r.lakeLL.reduce((a, g) => g.length > a.length ? g : a, []);
+      if (big.length) lines.push({ name: 'بحيرة سد ' + r.H + ' م · ' + bsVol(r.volume), points: pts(big), closed: true, style: { line: 'ffffd37f', width: 1, poly: '88d67e1c' } });
+      lines.push({ name: 'محور سد ' + r.H + ' م · طوله ' + NC.fmtDistance(r.crest), points: pts(bsPts(r.q, r.ends)), style: { line: 'ff4f5aff', width: 4 } });
+    }
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — حوض التصريف ' + bsArea(B.area), description: llText(X.outLL) + ' · ' + new Date().toLocaleString('ar') + ' · نموذج ارتفاع بدقة 30 م، للتخطيط الأولي',
+      placemarks: [{ name: 'المصب', lat: X.outLL.lat, lng: X.outLL.lng, color: 'blue' }, { name: 'النقطة المختارة', lat: X.tap.lat, lng: X.tap.lng, color: 'yellow' }], lines });
+    saveFile(kmzBlob([{ name: 'doc.kml', data: enc(kml) }]), 'narsis-basin-' + stamp() + '.kmz');
+  }
+  function bsCsv() {
+    const X = A && A.bs;
+    if (!X || !X.rows) return;
+    const { B, R, vol, qp } = bsSummary(X), f = (v, d) => isFinite(v) ? (+v).toFixed(d) : '';
+    const rows = ['key,value', 'outlet_lat,' + X.outLL.lat.toFixed(6), 'outlet_lon,' + X.outLL.lng.toFixed(6), 'area_km2,' + f(B.area / 1e6, 4), 'truncated,' + (B.touchesEdge ? 1 : 0),
+      'perimeter_m,' + f(B.perimeter, 0), 'longest_flow_path_m,' + f(B.L, 0), 'path_slope,' + f(B.S, 5), 'z_min_m,' + f(B.zmin, 1), 'z_max_m,' + f(B.zmax, 1), 'z_mean_m,' + f(B.zmean, 1),
+      'mean_slope_deg,' + f(B.slopeDeg, 2), 'tc_kirpich_min,' + f(B.tc, 1), 'strahler_order,' + B.order, 'stream_threshold_km2,' + f(B.thrArea / 1e6, 3), 'drainage_density_km_per_km2,' + f(B.dd, 3),
+      'form_factor,' + f(B.rf, 3), 'compactness_kc,' + f(B.kc, 3), 'hypsometric_integral,' + f(B.hi, 3), 'grid_spacing_m,' + X.q.h,
+      'storm_mm,' + X.P, 'curve_number,' + X.CN, 'runoff_mm,' + f(R.Q, 2), 'runoff_volume_m3,' + f(vol, 0), 'peak_flow_m3s,' + f(qp, 2), '',
+      'dam_height_m,crest_length_m,lake_area_m2,storage_m3,fill_m3,water_to_earth,grid_m,note'];
+    for (const r of X.rows) rows.push([r.H, f(r.crest, 0), f(r.area, 0), f(r.volume, 0), f(r.fill, 0), r.fill > 0 ? f(r.volume / r.fill, 2) : '', r.q ? r.q.h : '', r.open ? 'open_valley' : r.spill || ''].join(','));
+    saveFile(new Blob([rows.join('\n') + '\n'], { type: 'text/csv' }), 'narsis-basin-' + stamp() + '.csv');
   }
 
   /* ---------- أحداث اللوحة السفلية الثابتة ---------- */
@@ -4660,7 +4949,18 @@
       mMe: () => { if (S.me) { M.pts.push({ lat: S.me.lat, lng: S.me.lng }); drawMeasure(); renderMeasurePanel(); } },
       mKmz: exportMeasureKMZ,
       pMin: () => { panelMin = !panelMin; renderAnalysisPanel(); },
-      pEye: () => { A.hideOv = !A.hideOv; const op = ovOp(); if (A.overlay) A.overlay.setOpacity(op); if (A.overlay2) A.overlay2.setOpacity(op); renderAnalysisPanel(); },
+      pEye: () => {
+        A.hideOv = !A.hideOv; const op = ovOp(); if (A.overlay) A.overlay.setOpacity(op); if (A.overlay2) A.overlay2.setOpacity(op);
+        if (A.bsg) { if (A.hideOv) map.removeLayer(A.bsg); else A.bsg.addTo(map); }
+        renderAnalysisPanel();
+      },
+      bsP: () => { A.bs.P = +b.dataset.v; store.set('bsP', A.bs.P); renderAnalysisPanel(); },
+      bsCN: () => { A.bs.CN = +b.dataset.v; store.set('bsCN', A.bs.CN); renderAnalysisPanel(); },
+      bsH: () => { const i = +b.dataset.i; A.bs.H = A.bs.H === i ? -1 : i; bsDraw(); renderAnalysisPanel(); },
+      bsKmz,
+      bsCsv,
+      bsSave: () => { const X = A.bs; editPlace({ lat: X.outLL.lat, lng: X.outLL.lng, name: 'مصب حوض ' + bsArea(X.B.area) }); },
+      basinOut: () => { if (A && A.outletLL) runBasin(A.outletLL); },
       stScene: () => stSelect(+b.dataset.i),
       stTool: () => stSetTool(b.dataset.t),
       stPick: openViewPicker,
@@ -4706,6 +5006,7 @@
       sfLayer: () => sfShow(+b.dataset.k),
       sfGrp: () => { const S = A.sf; sfShow(b.dataset.g === 'six' ? S.last.six : S.last.sf); },
       sfImport: () => $('#sfFile').click(),
+      sfMethod: () => sfSetMethod(b.dataset.m),
       sfView: () => sfViewer(A.cur),
       sfPng: () => sfPng(A.cur),
       sfAll, sfZip, sfKmz, sfHelp,
@@ -4972,7 +5273,8 @@
       '<li>زر السهم في رأس اللوحة يصغّرها لترى الخريطة كاملة، وزر العين يخفي الطبقة مؤقتاً.</li>' +
       '<li>في الاستوديو: «ارسم حقلاً» لتحصر الإحصاءات والسلسلة الزمنية والمناطق داخل حدود أرضك، و«فيلم زمني» يصنع GIF متحركاً للتغيّر عبر الأشهر، و«ثلاثي الأبعاد» يضع الطبقة فوق التضاريس.</li>' +
       '<li>أداة <b>القياس</b> تحسب المسافة والمساحة بالمتر المربع والدونم والهكتار.</li>' +
-      '<li>«تحليل Surfer» من 500 م² إلى 5 كم: ست طبقات بأسلوب Satellite Map Analyzer وست خرائط Surfer لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو NDVI وNDWI وBSI أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك من ملف CSV.</li>' +
+      '<li>«تحليل Surfer» من 500 م² إلى 5 كم: ست طبقات بأسلوب Satellite Map Analyzer وست خرائط Surfer لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو TWI أو NDVI وNDWI وMNDWI وBSI أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك من ملف CSV بالكريغنغ أو IDW.</li>' +
+      '<li>«حوض التصريف وحصاد المياه» من قائمة أي نقطة: حدود الحوض والمجاري وزمن التركيز والجريان لمطرة تختارها، وجدول سد عند المصب بسعة البحيرة وحجم الردم.</li>' +
       '<li>صدّر النتائج بصيغة KMZ لـ Google Earth، أو XYZ لـ Surfer وGlobal Mapper.</li></ol>' +
       '<div class="honest"><b>بصراحة:</b> صور الأقمار الصناعية ترى سطح الأرض فقط: النبات والتربة والخطوط والتضاريس. لا ترى ما تحت التراب، ولا يوجد تطبيق هاتف يكشف الذهب أو الآثار المدفونة. والتنقيب عن الآثار دون ترخيص مخالف للقانون في سوريا ومعظم الدول.</div>' +
       '<div class="acts"><button class="btn" style="flex:1" data-act="go">' + (first ? 'فهمت، ابدأ' : 'حسناً') + '</button></div>',
@@ -4984,6 +5286,11 @@
       '<div class="item" style="display:block"><b>' + (i + 1) + ' · ' + m.name + '</b> <small class="muted">' + SRC_NAME[m.src] + '</small>' +
       '<p style="margin:6px 0">' + m.what + '</p><p style="margin:6px 0">' + m.read + '</p><p class="muted" style="margin:6px 0">' + m.limit + '</p></div>').join('') + '</div>';
     openSheet(sheetHead('شرح الطبقات') + block('تحليل الأرض', LAYERS) + block('الوضع الجيولوجي', GEO_LAYERS) +
+      '<h3 style="font-size:15px;margin:12px 0 4px">حوض التصريف وحصاد المياه</h3><div class="list"><div class="item" style="display:block">' +
+      '<p style="margin:6px 0">اضغط مطولاً على أي نقطة في وادٍ ثم «حوض التصريف وحصاد المياه من هنا» (أو زر النقطة الزرقاء في طبقة الجريان). يتتبّع التطبيق كل ما يصب في النقطة من نموذج الارتفاع، ويوسّع البيانات تلقائياً حتى 48 كم إن كان الحوض كبيراً.</p>' +
+      '<p style="margin:6px 0">تحصل على: حدود الحوض ومساحته، شبكة المجاري برتب Strahler، أطول مسار جريان وزمن التركيز (Kirpich)، حجم الجريان وذروته لمطرة تختارها حسب غطاء الأرض (SCS-CN)، وجدول سد عند المصب بارتفاعات من 1 إلى 15 م: طوله وسعة بحيرته ونسبة الماء إلى الردم، مع رسم البحيرة على الخريطة.</p>' +
+      '<p style="margin:6px 0">يمر محور السد بالمصب، ويُختار له أقصر عبور للوادي ضمن 40° من العمودي على المجرى. ويُتتبّع مسار الماء من كل نقطة في البحيرة: إن خرج إلى وادٍ لا يعود إلى السد فهذا فيضان من سرج، ويتوقف الجدول عند ذلك الارتفاع. نسبة الماء إلى الردم أداة لمقارنة المواقع: كلما كبرت كان الموقع أوفر.</p>' +
+      '<p class="muted" style="margin:6px 0">نموذج الارتفاع دقته نحو 30 م، فالنتائج للتخطيط الأولي ومقارنة المواقع. قبل التنفيذ يلزم رفع مساحي ودراسة تربة وأمطار محلية وتصميم هندسي، وموافقة الجهة المختصة بالمياه.</p></div></div>' +
       '<p class="note"><b>كيف تستخدم النتائج بأمانة:</b> كل الطبقات الجيولوجية تقيس سطح الأرض فقط، وقيمها نسبية داخل المربع. لا يوجد قمر صناعي يكشف الذهب أو المدافن أو الفراغات تحت الأرض. الطبقات تساعدك على اختيار أماكن تستحق زيارة جيولوجي وأخذ عينات، أما التنقيب الفعلي فيحتاج ترخيصاً من الجهات المختصة في بلدك.</p>');
   }
   function openAbout() {

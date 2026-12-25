@@ -1,5 +1,5 @@
 /* اختبارات محرك الحساب core.js — بلا أي مكتبة خارجية.
-   التشغيل: node --test tests/
+   التشغيل من مجلد المشروع: node --test
    القيم المرجعية في reference.json مولّدة من مكتبات مستقلة (pyproj وmgrs وpygeomag) بالسكربت gen_reference.py */
 'use strict';
 const test = require('node:test');

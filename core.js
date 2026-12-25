@@ -554,7 +554,8 @@
       stats: {
         meanBearing,
         outlet: { x: bx + 0.5, y: by + 0.5 },
-        catchment: accMax * cs * cs, threshold: thr * cs * cs
+        // truncated: الحوض يمتد إلى حافة البيانات المحمّلة، فالمساحة حد أدنى لا قيمة كاملة
+        catchment: accMax * cs * cs, threshold: thr * cs * cs, truncated: best >= 0 && upstreamTouchesEdge(dir, M, best)
       }
     };
   }
@@ -661,11 +662,15 @@
       if (p.description) s.push('<description>' + xmlEsc(p.description) + '</description>');
       s.push('<styleUrl>#pin-' + (PIN_KML[p.color] ? p.color : 'green') + '</styleUrl><Point><coordinates>' + p.lng + ',' + p.lat + ',0</coordinates></Point></Placemark>');
     }
+    // خطوط ومضلعات؛ اختيارياً: style {line, width, poly} بألوان KML (aabbggrr)، وparts لعدة خطوط في عنصر واحد، وdescription
+    const cs = pts => pts.map(q => q.lng + ',' + q.lat + ',0').join(' ');
     for (const l of doc.lines || []) {
-      const coords = l.points.map(q => q.lng + ',' + q.lat + ',0').join(' ');
-      s.push('<Placemark><name>' + xmlEsc(l.name) + '</name>' + (l.closed
-        ? '<Polygon><outerBoundaryIs><LinearRing><coordinates>' + coords + ' ' + l.points[0].lng + ',' + l.points[0].lat + ',0</coordinates></LinearRing></outerBoundaryIs></Polygon>'
-        : '<LineString><coordinates>' + coords + '</coordinates></LineString>') + '</Placemark>');
+      const st = l.style ? '<Style><LineStyle><color>' + (l.style.line || 'ff0000ff') + '</color><width>' + (l.style.width || 2) + '</width></LineStyle>' +
+        '<PolyStyle>' + (l.style.poly ? '<color>' + l.style.poly + '</color>' : '<fill>0</fill>') + '</PolyStyle></Style>' : '';
+      const geom = l.parts ? '<MultiGeometry>' + l.parts.map(pp => '<LineString><coordinates>' + cs(pp) + '</coordinates></LineString>').join('') + '</MultiGeometry>'
+        : l.closed ? '<Polygon><outerBoundaryIs><LinearRing><coordinates>' + cs(l.points) + ' ' + l.points[0].lng + ',' + l.points[0].lat + ',0</coordinates></LinearRing></outerBoundaryIs></Polygon>'
+          : '<LineString><coordinates>' + cs(l.points) + '</coordinates></LineString>';
+      s.push('<Placemark><name>' + xmlEsc(l.name) + '</name>' + (l.description ? '<description>' + xmlEsc(l.description) + '</description>' : '') + st + geom + '</Placemark>');
     }
     s.push('</Document></kml>');
     return s.join('\n');
@@ -2991,6 +2996,7 @@
   const S2_SURFER = {
     ndvi: r => (r.nir - r.red) / (r.nir + r.red),
     ndwi: r => (r.nir - r.swir16) / (r.nir + r.swir16),
+    mndwi: r => (r.green - r.swir16) / (r.green + r.swir16),
     bsi: r => ((r.swir16 + r.red) - (r.nir + r.blue)) / ((r.swir16 + r.red) + (r.nir + r.blue)),
     clay: r => r.swir16 / r.swir22,
     iron: r => r.red / r.blue
@@ -3156,6 +3162,461 @@
   const ISO5 = [[40, 120, 255], [50, 220, 90], [255, 225, 50], [255, 140, 30], [255, 255, 255]];
   const SF_GOLD = [255, 200, 21], SF_EMERALD = [0, 168, 107];
 
+  /* ---------- v2.3 الكريغنغ والتحقق المتقاطع ومؤشر الرطوبة ---------- */
+  /** شجرة k-d ثنائية الأبعاد لنقاط {x, y}، للبحث عن أقرب الجيران */
+  function kdTree(pts) {
+    const n = pts.length, idx = new Int32Array(n), X = new Float64Array(n), Y = new Float64Array(n), ax = new Uint8Array(n);
+    for (let i = 0; i < n; i++) { idx[i] = i; X[i] = pts[i].x; Y[i] = pts[i].y; }
+    const build = (lo, hi, d) => {
+      if (hi - lo < 1) return;
+      const a = d & 1, C = a ? Y : X, m = (lo + hi) >> 1;
+      idx.set(Array.from(idx.subarray(lo, hi)).sort((p, q) => C[p] - C[q]), lo);
+      ax[m] = a;
+      build(lo, m, d + 1); build(m + 1, hi, d + 1);
+    };
+    build(0, n, 0);
+    return { n, idx, X, Y, ax };
+  }
+  /** أقرب k نقطة إلى (x, y) مرتبة تصاعدياً دون النقطة skip: الفهارس في I ومربعات المسافات في D2، ويعيد عدد ما وُجد */
+  function kdNearest(T, x, y, k, skip, I, D2) {
+    let m = 0;
+    const visit = (lo, hi) => {
+      if (hi <= lo) return;
+      const mid = (lo + hi) >> 1, i = T.idx[mid], dx = x - T.X[i], dy = y - T.Y[i], d2 = dx * dx + dy * dy;
+      if (i !== skip && (m < k || d2 < D2[m - 1])) {
+        let j = m < k ? m++ : k - 1;
+        while (j > 0 && D2[j - 1] > d2) { D2[j] = D2[j - 1]; I[j] = I[j - 1]; j--; }
+        D2[j] = d2; I[j] = i;
+      }
+      const diff = T.ax[mid] ? dy : dx;
+      if (diff < 0) { visit(lo, mid); if (m < k || diff * diff < D2[m - 1]) visit(mid + 1, hi); }
+      else { visit(mid + 1, hi); if (m < k || diff * diff < D2[m - 1]) visit(lo, mid); }
+    };
+    visit(0, T.n);
+    return m;
+  }
+  /** يدمج القراءات المتطابقة الموقع في نقطة واحدة بمتوسط قيمها: الكريغنغ لا يقبل نقطتين في مكان واحد */
+  function mergeCoincident(pts, tol) {
+    tol = tol || 1e-6;
+    const seen = new Map(), out = [];
+    for (const p of pts) {
+      const key = Math.round(p.x / tol) + ',' + Math.round(p.y / tol), o = seen.get(key);
+      if (o) { o.sum += p.v; o.cnt++; } else { const q = { p, sum: p.v, cnt: 1 }; seen.set(key, q); out.push(q); }
+    }
+    return out.map(q => q.cnt > 1 ? Object.assign({}, q.p, { v: q.sum / q.cnt, merged: q.cnt }) : q.p);
+  }
+  /** المتغير التجريبي: γ(h) = Σ (zᵢ − zⱼ)² ÷ 2N(h) في فئات مسافة متساوية حتى maxLag (نصف قطر امتداد النقاط افتراضياً) */
+  function variogram(pts, nBins, maxLag) {
+    let P = pts;
+    if (P.length > 2500) { const st = P.length / 2500; P = Array.from({ length: 2500 }, (_, i) => pts[Math.floor(i * st)]); }
+    const n = P.length;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, s = 0;
+    for (const p of P) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); s += p.v; }
+    const mean = s / n;
+    let q = 0;
+    for (const p of P) q += (p.v - mean) ** 2;
+    const variance = n > 1 ? q / (n - 1) : 0;
+    maxLag = maxLag || Math.hypot(x1 - x0, y1 - y0) / 2;
+    nBins = nBins || 15;
+    const w = maxLag / nBins, S = new Float64Array(nBins), C = new Float64Array(nBins), H = new Float64Array(nBins);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const d = Math.hypot(P[i].x - P[j].x, P[i].y - P[j].y);
+      if (!(d < maxLag) || d <= 0) continue;
+      const b = Math.min(nBins - 1, Math.floor(d / w)), e = P[i].v - P[j].v;
+      S[b] += 0.5 * e * e; C[b]++; H[b] += d;
+    }
+    const bins = [];
+    for (let b = 0; b < nBins; b++) if (C[b]) bins.push({ h: H[b] / C[b], g: S[b] / C[b], n: C[b] });
+    return { bins, maxLag, variance, mean, n };
+  }
+  // أشكال نماذج المتغير على المسافة النسبية t = h ÷ a (الأسي بمداه العملي: 95% من العتبة عند a)
+  const VGM = { sph: t => t >= 1 ? 1 : 1.5 * t - 0.5 * t * t * t, exp: t => 1 - Math.exp(-3 * t), lin: t => t };
+  const VGM_NAME = { sph: 'كروي', exp: 'أسي', lin: 'خطي', pow: 'القوة' };
+  /** قيمة النموذج عند المسافة h: c0 + c·f(h ÷ a)، والخطي c0 + c·h، والقوة c0 + c·h^p (0 < p < 2)، وصفر عند h = 0 */
+  const vgmAt = (m, h) => h <= 1e-12 ? 0 : m.c0 + m.c * (m.model === 'lin' ? h : m.model === 'pow' ? Math.pow(h, m.p) : VGM[m.model](h / m.a));
+  /** مطابقة نموذج كروي أو أسي أو خطي أو قوة بالمربعات الصغرى الموزونة (الوزن N(h) ÷ h² كما في gstat)، مع c0 ≥ 0 وc ≥ 0.
+   *  المدى a يُبحث على 60 قيمة بين 0.05 و2.5 من maxLag، وأس القوة p على 0.1 إلى 1.8 بخطوة 0.05
+   *  (نموذج القوة بلا عتبة، يناسب القراءات ذات الاتجاه العام حيث يتسارع التباين مع المسافة؛ الخطي حالته p = 1 ويُقدَّم عند التساوي)،
+   *  وأثر الكتلة c0 والمعامل c يُحلّان مباشرة لكل مدى أو أس */
+  function fitVariogram(V, models) {
+    const B = V.bins, flat = () => ({ model: 'lin', c0: 0, c: (V.variance || 1) / (V.maxLag || 1), a: V.maxLag, sse: NaN, auto: false });
+    if (B.length < 3) return flat();
+    const W = B.map(b => b.n / Math.max(b.h * b.h, 1e-12));
+    const lsq = f => {
+      let sw = 0, sf = 0, sff = 0, sg = 0, sfg = 0;
+      for (let k = 0; k < B.length; k++) { const w = W[k], x = f[k], g = B[k].g; sw += w; sf += w * x; sff += w * x * x; sg += w * g; sfg += w * x * g; }
+      const det = sw * sff - sf * sf;
+      let c0 = det > 1e-300 ? (sg * sff - sf * sfg) / det : -1, c = det > 1e-300 ? (sw * sfg - sf * sg) / det : 0;
+      if (c0 < 0) { c0 = 0; c = sff > 0 ? sfg / sff : 0; }
+      if (c < 0) { c = 0; c0 = sg / sw; }
+      let sse = 0;
+      for (let k = 0; k < B.length; k++) { const e = B[k].g - c0 - c * f[k]; sse += W[k] * e * e; }
+      return { c0, c, sse };
+    };
+    let best = null;
+    for (const model of models || ['sph', 'exp', 'lin', 'pow']) {
+      if (model === 'lin') { const r = lsq(B.map(b => b.h)); if (!best || r.sse < best.sse) best = Object.assign({ model, a: V.maxLag }, r); continue; }
+      if (model === 'pow') {
+        for (let k = 2; k <= 36; k++) { const p = k / 20, r = lsq(B.map(b => Math.pow(b.h, p))); if (!best || r.sse < best.sse) best = Object.assign({ model, p, a: V.maxLag }, r); }
+        continue;
+      }
+      for (let j = 0; j < 60; j++) {
+        const a = V.maxLag * Math.pow(10, -1.3 + 1.7 * j / 59), r = lsq(B.map(b => VGM[model](b.h / a)));
+        if (!best || r.sse < best.sse) best = Object.assign({ model, a }, r);
+      }
+    }
+    if (!(best.c > 0) && !(best.c0 > 0)) return flat();
+    best.auto = true;
+    return best;
+  }
+  /** كريغنغ عادي عند (x, y) من m جاراً (I وD2 من kdNearest): نظام (m+1)×(m+1) بصيغة المتغير γ يُحل بالحذف مع اختيار المحور.
+   *  يعيد [التقدير، الانحراف المعياري σ] حيث σ² = Σ λᵢ·γᵢ₀ + μ، أو null إن كان النظام منفرداً */
+  function krigeSolve(P, I, D2, m, vgm, Mx, rhs, b) {
+    const n1 = m + 1;
+    let scale = 0;
+    for (let i = 0; i < m; i++) {
+      const pi = P[I[i]];
+      Mx[i * n1 + i] = 0;
+      for (let j = i + 1; j < m; j++) {
+        const pj = P[I[j]], g = vgmAt(vgm, Math.hypot(pi.x - pj.x, pi.y - pj.y));
+        Mx[i * n1 + j] = g; Mx[j * n1 + i] = g;
+        if (g > scale) scale = g;
+      }
+      Mx[i * n1 + m] = 1; Mx[m * n1 + i] = 1;
+      rhs[i] = b[i] = vgmAt(vgm, Math.sqrt(D2[i]));
+    }
+    Mx[m * n1 + m] = 0; rhs[m] = b[m] = 1;
+    scale = Math.max(scale, 1);
+    for (let c = 0; c < n1; c++) {
+      let p = c, pv = Math.abs(Mx[c * n1 + c]);
+      for (let r = c + 1; r < n1; r++) { const v = Math.abs(Mx[r * n1 + c]); if (v > pv) { pv = v; p = r; } }
+      if (pv <= 1e-12 * scale) return null;
+      if (p !== c) {
+        for (let k = c; k < n1; k++) { const t = Mx[c * n1 + k]; Mx[c * n1 + k] = Mx[p * n1 + k]; Mx[p * n1 + k] = t; }
+        const t = b[c]; b[c] = b[p]; b[p] = t;
+      }
+      const d = Mx[c * n1 + c];
+      for (let r = c + 1; r < n1; r++) {
+        const f = Mx[r * n1 + c] / d;
+        if (!f) continue;
+        for (let k = c; k < n1; k++) Mx[r * n1 + k] -= f * Mx[c * n1 + k];
+        b[r] -= f * b[c];
+      }
+    }
+    for (let r = n1 - 1; r >= 0; r--) { let s = b[r]; for (let k = r + 1; k < n1; k++) s -= Mx[r * n1 + k] * b[k]; b[r] = s / Mx[r * n1 + r]; }
+    let z = 0, s2 = b[m];
+    for (let i = 0; i < m; i++) { z += b[i] * P[I[i]].v; s2 += b[i] * rhs[i]; }
+    return [z, Math.sqrt(Math.max(0, s2))];
+  }
+  const krigeWork = k => ({ I: new Int32Array(k), D2: new Float64Array(k), Mx: new Float64Array((k + 1) * (k + 1)), rhs: new Float64Array(k + 1), b: new Float64Array(k + 1) });
+  /** شبكة كريغنغ عادي G×G (العقدة i,j عند x = i، y = j) من أقرب k قراءة، مع شبكة الانحراف المعياري للتقدير S.
+   *  عند عقدة تطابق قراءةً تُعاد القراءة نفسها (S = 0)، وإن انفرد النظام يُستخدم IDW لتلك العقدة */
+  function krigeGrid(pts, G, vgm, k) {
+    const P = mergeCoincident(pts), n = P.length, Z = new Float32Array(G * G), S = new Float32Array(G * G);
+    if (!n) return { Z: Z.fill(NaN), S: S.fill(NaN), n: 0, fallback: 0 };
+    k = Math.max(1, Math.min(k || 16, n));
+    const T = kdTree(P), W = krigeWork(k);
+    let fb = 0;
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const o = y * G + x, m = kdNearest(T, x, y, k, -1, W.I, W.D2);
+      if (W.D2[0] < 1e-18) { Z[o] = P[W.I[0]].v; S[o] = 0; continue; }
+      const r = m > 1 ? krigeSolve(P, W.I, W.D2, m, vgm, W.Mx, W.rhs, W.b) : null;
+      if (r) { Z[o] = r[0]; S[o] = r[1]; continue; }
+      let s = 0, sw = 0;
+      for (let j = 0; j < m; j++) { const w = 1 / W.D2[j]; s += w * P[W.I[j]].v; sw += w; }
+      Z[o] = s / sw; S[o] = NaN; fb++;
+    }
+    return { Z, S, n, fallback: fb };
+  }
+  /** كريغنغ عادي عند نقاط محددة [[x, y], …]: يعيد [[التقدير، σ], …] بالطريقة نفسها التي ترسم الشبكة */
+  function krigePoints(pts, vgm, targets, k) {
+    const P = mergeCoincident(pts), n = P.length;
+    k = Math.max(1, Math.min(k || 16, n));
+    const T = kdTree(P), W = krigeWork(k);
+    return targets.map(([x, y]) => {
+      const m = kdNearest(T, x, y, k, -1, W.I, W.D2);
+      if (!m) return [NaN, NaN];
+      if (W.D2[0] < 1e-18) return [P[W.I[0]].v, 0];
+      return (m > 1 && krigeSolve(P, W.I, W.D2, m, vgm, W.Mx, W.rhs, W.b)) || [P[W.I[0]].v, NaN];
+    });
+  }
+  /** تحقق متقاطع بترك قراءة واحدة (LOOCV): تُقدَّر كل قراءة من البقية بالطريقة نفسها التي ترسم الشبكة
+   *  ('idw': أقرب 12 والأس 2 كما في idwGrid، أو 'krig' مع vgm)؛ يعيد الأخطاء (التقدير − القراءة) ومقاييسها */
+  function crossValidate(pts, method, o) {
+    o = o || {};
+    const P = mergeCoincident(pts), n = P.length;
+    if (n < 4) return null;
+    const k = Math.max(1, Math.min(o.k || (method === 'idw' ? 12 : 16), n - 1)), p = o.p || 2, T = kdTree(P), W = krigeWork(k);
+    const step = n > 3000 ? n / 3000 : 1, res = [];
+    for (let t = 0; t < n; t += step) {
+      const i = Math.floor(t), q = P[i], m = kdNearest(T, q.x, q.y, k, i, W.I, W.D2);
+      let est;
+      if (method === 'idw') {
+        let s = 0, sw = 0;
+        for (let j = 0; j < m; j++) { const w = 1 / Math.pow(Math.max(W.D2[j], 1e-18), p / 2); s += w * P[W.I[j]].v; sw += w; }
+        est = s / sw;
+      } else {
+        const r = m > 1 ? krigeSolve(P, W.I, W.D2, m, o.vgm, W.Mx, W.rhs, W.b) : null;
+        est = r ? r[0] : P[W.I[0]].v;
+      }
+      res.push({ i, x: q.x, y: q.y, v: q.v, est, err: est - q.v });
+    }
+    const c = res.length;
+    let se = 0, ae = 0, me = 0, mv = 0, mt = 0;
+    for (const r of res) { se += r.err * r.err; ae += Math.abs(r.err); me += r.err; mv += r.v; mt += r.est; }
+    mv /= c; mt /= c;
+    let cxy = 0, cxx = 0, cyy = 0;
+    for (const r of res) { cxy += (r.v - mv) * (r.est - mt); cxx += (r.v - mv) ** 2; cyy += (r.est - mt) ** 2; }
+    return { n: c, rmse: Math.sqrt(se / c), mae: ae / c, me: me / c, r: cxx > 0 && cyy > 0 ? cxy / Math.sqrt(cxx * cyy) : NaN, res };
+  }
+  /** مؤشر الرطوبة الطبوغرافي TWI = ln(a ÷ tan β) على شبكة G×G بتباعد h متر: a المساحة المساهمة لكل متر من عرض الخلية،
+   *  بتوزيع الجريان على كل الجيران الأخفض بنسبة (الانحدار)^1.1 (MFD، Freeman 1991) بعد ملء المنخفضات، وβ انحدار Horn (لا يقل عن 0.001) */
+  function twiGrid(Z, G, h, p) {
+    p = p || 1.1;
+    const n = G * G, F = fillDepressions(Z, G, 1e-4), A = new Float64Array(n).fill(h * h);
+    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => F[b] - F[a]), w = new Float64Array(8), nb = new Int32Array(8);
+    for (const c of order) {
+      const x = c % G, y = (c / G) | 0;
+      let sw = 0, m = 0;
+      for (let k = 0; k < 8; k++) {
+        const nx = x + D8[k][0], ny = y + D8[k][1];
+        if (nx < 0 || ny < 0 || nx >= G || ny >= G) continue;
+        const j = ny * G + nx, dz = F[c] - F[j];
+        if (dz <= 0) continue;
+        const t = Math.pow(dz / ((D8[k][0] && D8[k][1] ? Math.SQRT2 : 1) * h), p);
+        w[m] = t; nb[m++] = j; sw += t;
+      }
+      for (let k = 0; k < m; k++) A[nb[k]] += A[c] * w[k] / sw;
+    }
+    const { slope } = terrainDerivatives(Z, G, h), out = new Float32Array(n);
+    for (let i = 0; i < n; i++) out[i] = Math.log(A[i] / h / Math.max(Math.tan(rad(slope[i])), 1e-3));
+    return out;
+  }
+
+  /* ---------- v2.3 حوض التصريف وحصاد المياه ---------- */
+  /** أبناء كل عقدة في شبكة التوجيه (العقد التي تصب فيها مباشرة) بصيغة CSR: list[start[c] .. start[c+1]) */
+  function flowChildren(dir, n) {
+    const start = new Int32Array(n + 1);
+    for (let c = 0; c < n; c++) if (dir[c] >= 0) start[dir[c] + 1]++;
+    for (let i = 0; i < n; i++) start[i + 1] += start[i];
+    const pos = start.slice(0, n), list = new Int32Array(start[n]);
+    for (let c = 0; c < n; c++) if (dir[c] >= 0) list[pos[dir[c]]++] = c;
+    return { start, list };
+  }
+  /** هل يمتد ما يصب في العقدة o إلى حافة الشبكة N×N؟ (إن امتد فالحوض مقطوع والمساحة حد أدنى) */
+  function upstreamTouchesEdge(dir, N, o) {
+    const { start, list } = flowChildren(dir, N * N), st = [o];
+    while (st.length) {
+      const c = st.pop(), x = c % N, y = (c / N) | 0;
+      if (x === 0 || y === 0 || x === N - 1 || y === N - 1) return true;
+      for (let s = start[c]; s < start[c + 1]; s++) st.push(list[s]);
+    }
+    return false;
+  }
+  /** زمن التركيز بمعادلة Kirpich (1940) بالدقائق: Tc = 0.0195·L^0.77·S^−0.385، L بالمتر وS بالمتر لكل متر */
+  const kirpichTc = (L, S) => L > 0 ? 0.0195 * Math.pow(L, 0.77) * Math.pow(Math.max(S, 5e-4), -0.385) : 0;
+  /** الجريان السطحي بطريقة SCS-CN بالمليمتر: S = 25400 ÷ CN − 254، والفاقد الأولي Ia = 0.2·S، وQ = (P − Ia)² ÷ (P − Ia + S) */
+  function scsRunoff(P, CN) {
+    const S = 25400 / CN - 254, Ia = 0.2 * S;
+    return { S, Ia, Q: P > Ia ? (P - Ia) * (P - Ia) / (P - Ia + S) : 0 };
+  }
+  /** ذروة التصريف (م³/ث) بالمخطط المثلثي لـ SCS: qp = 0.208·A·Q ÷ Tp، A بالكم² وQ بالمم وTp = 0.6665·Tc بالساعات (Tc لا يقل عن 6 دقائق كما في TR-55) */
+  const scsPeak = (Akm2, Qmm, tcMin) => 0.208 * Akm2 * Qmm / (0.6665 * Math.max(tcMin, 6) / 60);
+  const isDiag = (a, b, G) => a % G !== b % G && ((a / G) | 0) !== ((b / G) | 0);
+  /** حوض التصريف لنقطة (ox, oy) على شبكة ارتفاع Z بحجم G×G وتباعد h متر (العقدة i,j عند x = i، y = j):
+   *  توجيه D8 بعد ملء المنخفضات، والتقاط المصب إلى أكبر تجمع ضمن snap عقدة، ثم الحوض وخصائصه الشكلية والمائية.
+   *  touchesEdge = true يعني أن الحوض يبلغ حافة الشبكة فمساحته حد أدنى ويجب توسيع النافذة */
+  function basinAnalysis(Z, G, h, ox, oy, opt) {
+    opt = opt || {};
+    const n = G * G, { dir, acc } = flowRouting(Z, G, h);
+    const xi = clamp(Math.round(ox), 0, G - 1), yi = clamp(Math.round(oy), 0, G - 1), r = Math.max(0, Math.round(opt.snap || 0));
+    let o = yi * G + xi;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const x = xi + dx, y = yi + dy;
+      if (x < 0 || y < 0 || x >= G || y >= G || dx * dx + dy * dy > r * r) continue;
+      if (acc[y * G + x] > acc[o]) o = y * G + x;
+    }
+    const { start, list } = flowChildren(dir, n), mask = new Uint8Array(n), flen = new Float64Array(n), cells = new Int32Array(n);
+    let qt = 1, edge = false;
+    mask[o] = 1; cells[0] = o;
+    for (let qh = 0; qh < qt; qh++) {
+      const c = cells[qh], cx = c % G, cy = (c / G) | 0;
+      if (cx === 0 || cy === 0 || cx === G - 1 || cy === G - 1) edge = true;
+      for (let s = start[c]; s < start[c + 1]; s++) {
+        const k = list[s];
+        mask[k] = 1; flen[k] = flen[c] + (isDiag(k, c, G) ? Math.SQRT2 : 1) * h; cells[qt++] = k;
+      }
+    }
+    const sl = terrainDerivatives(Z, G, h).slope;
+    let zmin = Infinity, zmax = -Infinity, zs = 0, ss = 0, ts = 0, far = o;
+    for (let q = 0; q < qt; q++) {
+      const c = cells[q], z = Z[c];
+      if (z < zmin) zmin = z;
+      if (z > zmax) zmax = z;
+      zs += z; ss += sl[c]; ts += Math.tan(rad(sl[c]));
+      if (flen[c] > flen[far]) far = c;
+    }
+    const zmean = zs / qt, path = [];
+    for (let c = far; ; c = dir[c]) { path.push([c % G, (c / G) | 0]); if (c === o || dir[c] < 0) break; }
+    const L = flen[far], drop = Z[far] - Z[o], S = L > 0 ? Math.max(drop / L, 0) : 0;
+    // المجاري: عقد يصب فيها أكثر من العتبة، ورتبة Strahler تُحسب من المنابع نحو المصب
+    const thr = Math.max(opt.minCells || 20, Math.ceil((opt.streamArea || 1e5) / (h * h))), ord = new Uint8Array(n);
+    let slen = 0;
+    for (let q = qt - 1; q >= 0; q--) {
+      const c = cells[q];
+      if (acc[c] < thr) continue;
+      let mx = 0, cnt = 0;
+      for (let s = start[c]; s < start[c + 1]; s++) { const v = ord[list[s]]; if (v > mx) { mx = v; cnt = 1; } else if (v && v === mx) cnt++; }
+      ord[c] = mx ? (cnt >= 2 ? mx + 1 : mx) : 1;
+      if (c !== o) slen += (isDiag(c, dir[c], G) ? Math.SQRT2 : 1) * h;
+    }
+    // خطوط المجاري: كل سلسلة بالرتبة نفسها من رأسها حتى تتغير الرتبة أو تبلغ المصب
+    const streams = [];
+    for (let q = 0; q < qt; q++) {
+      const c = cells[q];
+      if (!ord[c]) continue;
+      let head = true;
+      for (let s = start[c]; s < start[c + 1]; s++) if (ord[list[s]] === ord[c]) { head = false; break; }
+      if (!head) continue;
+      const pts = [[c % G, (c / G) | 0]];
+      for (let u = c; u !== o;) {
+        const d = dir[u];
+        if (d < 0 || !mask[d]) break;
+        pts.push([d % G, (d / G) | 0]);
+        if (ord[d] !== ord[c]) break;
+        u = d;
+      }
+      if (pts.length > 1) streams.push({ o: ord[c], pts });
+    }
+    // حدود الحوض: خط التساوي 0.5 لقناعه بعد إحاطته بإطار صفري حتى ينغلق عند حافة الشبكة
+    const P = G + 2, Mf = new Float32Array(P * P);
+    for (let q = 0; q < qt; q++) { const c = cells[q]; Mf[(((c / G) | 0) + 1) * P + (c % G) + 1] = 1; }
+    let ring = [], per = 0;
+    for (const ch of chainIsolines(isolines(Mf, P, [0.5]))) if (ch.closed && ch.pts.length > ring.length) ring = ch.pts.map(p => [p[0] - 1, p[1] - 1]);
+    for (let i = 1; i < ring.length; i++) per += Math.hypot(ring[i][0] - ring[i - 1][0], ring[i][1] - ring[i - 1][1]);
+    per *= h;
+    const area = qt * h * h;
+    return {
+      outlet: { x: o % G, y: (o / G) | 0, i: o }, snapped: o !== yi * G + xi, mask, n: qt, area, perimeter: per, ring, touchesEdge: edge,
+      zmin, zmax, zmean, zout: Z[o], relief: zmax - zmin, slopeDeg: ss / qt, slopePct: ts / qt * 100,
+      L, path, drop, S, tc: kirpichTc(L, S), far: { x: far % G, y: (far / G) | 0 },
+      streams, streamLen: slen, thrArea: thr * h * h, order: ord[o], dd: (slen / 1000) / (area / 1e6),
+      kc: per / (2 * Math.sqrt(Math.PI * area)), rf: L > 0 ? area / (L * L) : NaN, hi: zmax > zmin ? (zmean - zmin) / (zmax - zmin) : NaN,
+      dir, acc
+    };
+  }
+  /** منحنى السعة لسد عند مصب الحوض B: لكل ارتفاع H (م) فوق المصب يُحسب طول السد عمودياً على المجرى حتى تبلغ الأرض منسوب الماء
+   *  على الجانبين، ثم تُملأ العقد الأخفض من المنسوب خلف السد (اتصال رباعي لا يعبر جدار السد) فتعطي مساحة البحيرة وحجمها.
+   *  يتوقف المنحنى عند وادٍ مفتوح (open) أو عند فيضان الماء من سرج إلى حوض آخر أو من حافة البيانات (spill) */
+  function reservoirCurve(Z, G, h, B, heights) {
+    const n = G * G, o = B.outlet.i, ox = B.outlet.x, oy = B.outlet.y, dir = B.dir, acc = B.acc, { start, list } = flowChildren(dir, n);
+    const up = c => { let b = -1; for (let s = start[c]; s < start[c + 1]; s++) if (b < 0 || acc[list[s]] > acc[b]) b = list[s]; return b; };
+    // اتجاه المجرى عند المصب: من نقطة على المجرى الرئيسي قبله بست عقد
+    let u0 = o;
+    for (let k = 0; k < 6; k++) { const b = up(u0); if (b < 0) break; u0 = b; }
+    let ux = ox - u0 % G, uy = oy - ((u0 / G) | 0);
+    if (!ux && !uy && dir[o] >= 0) { ux = dir[o] % G - ox; uy = ((dir[o] / G) | 0) - oy; }
+    if (!ux && !uy) uy = 1;
+    const ul = Math.hypot(ux, uy);
+    ux /= ul; uy /= ul;
+    const px = -uy, py = ux, zAt = (x, y) => bilinearAt(Z, G, G, x, y);
+    // المسافة (بالعقد) من المصب على المحور (ax, ay) إلى حيث تبلغ الأرض المنسوب في الجهة sg، أو null إن خرجنا من الشبكة قبل ذلك
+    const reach = (ax, ay, sg, level) => {
+      let prev = 0, zp = zAt(ox, oy);
+      for (let t = 0.25; ; t += 0.25) {
+        const x = ox + sg * ax * t, y = oy + sg * ay * t;
+        if (x < 0 || y < 0 || x > G - 1 || y > G - 1) return null;
+        const z = zAt(x, y);
+        if (z >= level) return prev + (t - prev) * clamp((level - zp) / ((z - zp) || 1e-9), 0, 1);
+        prev = t; zp = z;
+      }
+    };
+    // محور السد يمر بالمصب، ويُدار حتى ±40° عن العمودي على المجرى ليُختار أقصر عبور للوادي (يبدأ البحث بالعمودي فيفوز عند التساوي)
+    const ANG = [0];
+    for (let k = 1; k <= 8; k++) ANG.push(k * 5, -k * 5);
+    const rows = [], wall = new Uint8Array(n), seen = new Uint8Array(n), stack = new Int32Array(n), esc = new Int8Array(n), path = new Int32Array(n);
+    // هل يخرج ماء العقدة c من الحوض دون أن يمر بجدار السد؟ (مسار D8 لا يعبر جداراً رباعي الاتصال دون أن يلمسه)
+    // عقدة خارج القناع يصل مسارها إلى الجدار محجوزة خلف السد (مسيل جانبي يلتقي بالمجرى بعد المحور)، أما ما يبلغ حافة أو حوضاً آخر ففيضان
+    const leaks = c => {
+      let k = 0, r = 0;
+      for (let u = c; ; u = dir[u]) {
+        if (wall[u] || B.mask[u]) { r = 1; break; }
+        if (esc[u]) { r = esc[u]; break; }
+        path[k++] = u;
+        if (dir[u] < 0) { r = 2; break; }
+      }
+      for (let i = 0; i < k; i++) esc[path[i]] = r;
+      return r === 2;
+    };
+    for (const H of heights) {
+      const level = Z[o] + H;
+      let best = null;
+      for (const d of ANG) {
+        const c = Math.cos(rad(d)), sn = Math.sin(rad(d)), qx = px * c - py * sn, qy = px * sn + py * c;
+        const a = reach(qx, qy, 1, level), b = a == null ? null : reach(qx, qy, -1, level);
+        if (b != null && (!best || a + b < best.a + best.b - 1e-9)) best = { a, b, qx, qy };
+      }
+      if (!best) { rows.push({ H, level, open: true }); break; }
+      const { a, b, qx, qy } = best;
+      wall.fill(0);
+      let lx = -1, ly = -1;
+      for (let t = -(b + 1.5); t <= a + 1.5 + 1e-9; t += 0.25) {
+        const x = Math.round(ox + qx * t), y = Math.round(oy + qy * t);
+        if (x < 0 || y < 0 || x >= G || y >= G) { lx = -1; continue; }
+        if (lx >= 0 && x !== lx && y !== ly) wall[ly * G + x] = 1;
+        wall[y * G + x] = 1; lx = x; ly = y;
+      }
+      let sd = -1;
+      for (let c = o, k = 0; k < 64; k++) { const nb = up(c); if (nb < 0) break; c = nb; if (!wall[c] && Z[c] < level) { sd = c; break; } }
+      let cnt = 0, vol = 0, spill = null, edge = false, outside = 0;
+      seen.fill(0); esc.fill(0);
+      if (sd >= 0) {
+        let sp = 0;
+        stack[sp++] = sd; seen[sd] = 1;
+        while (sp) {
+          const c = stack[--sp], x = c % G, y = (c / G) | 0;
+          cnt++; vol += level - Z[c];
+          if (x === 0 || y === 0 || x === G - 1 || y === G - 1) edge = true;
+          else if (!B.mask[c] && leaks(c)) outside++;
+          if (x > 0) { const j = c - 1; if (!seen[j] && !wall[j] && Z[j] < level) { seen[j] = 1; stack[sp++] = j; } }
+          if (x < G - 1) { const j = c + 1; if (!seen[j] && !wall[j] && Z[j] < level) { seen[j] = 1; stack[sp++] = j; } }
+          if (y > 0) { const j = c - G; if (!seen[j] && !wall[j] && Z[j] < level) { seen[j] = 1; stack[sp++] = j; } }
+          if (y < G - 1) { const j = c + G; if (!seen[j] && !wall[j] && Z[j] < level) { seen[j] = 1; stack[sp++] = j; } }
+        }
+      }
+      // إن عبر الماء إلى وادٍ آخر فقد يغمره حتى حافة البيانات، والسبب عندها السرج لا قِصَر البيانات
+      if (outside > Math.max(5, 0.01 * cnt)) spill = 'saddle';
+      else if (edge) spill = 'edge';
+      rows.push({ H, level, crest: (a + b) * h, ends: [[ox + qx * a, oy + qy * a], [ox - qx * b, oy - qy * b]], area: cnt * h * h, volume: vol * h * h, spill, mask: spill ? null : seen.slice() });
+      if (spill) break;
+    }
+    return { rows, dir: [ux, uy] };
+  }
+
+  /** حجم ردم تقريبي لسد ترابي (م³) على محور صف من reservoirCurve: القمة عند المنسوب + هامش أمان freeboard (1 م)،
+   *  ولكل نقطة على المحور ارتفاع محلي d = القمة − الأرض ومقطع شبه منحرف مساحته b·d + (up + down)/2·d²
+   *  (عرض القمة b = 3 م وميل الوجهين 3 و2.5 أفقي لكل 1 رأسي، وهي قيم شائعة للسدود الترابية الصغيرة) */
+  function damFill(Z, G, h, row, opt) {
+    opt = opt || {};
+    const b = opt.crest != null ? opt.crest : 3, m = (opt.up != null ? opt.up : 3) + (opt.down != null ? opt.down : 2.5);
+    const top = row.level + (opt.freeboard != null ? opt.freeboard : 1), ax = row.ends[0][0], ay = row.ends[0][1], bx = row.ends[1][0], by = row.ends[1][1];
+    const len = Math.hypot(ax - bx, ay - by);
+    if (!(len > 0)) return 0;
+    const ex = (ax - bx) / len, ey = (ay - by) / len, st = 0.25, zt = t => bilinearAt(Z, G, G, bx + ex * t, by + ey * t);
+    const inG = t => { const x = bx + ex * t, y = by + ey * t; return x >= 0 && y >= 0 && x <= G - 1 && y <= G - 1; };
+    // يمتد المحور خلف طرفيه حتى تبلغ الأرض منسوب القمة، ويتوقف إن هبطت الأرض تحت منسوب الماء (ما بعد حافة ضيقة) أو بعد 40 عقدة
+    let t0 = 0, t1 = len;
+    for (let z; t0 > -40 && inG(t0 - st) && (z = zt(t0 - st)) < top && z >= row.level;) t0 -= st;
+    for (let z; t1 < len + 40 && inG(t1 + st) && (z = zt(t1 + st)) < top && z >= row.level;) t1 += st;
+    const n = Math.max(2, Math.ceil((t1 - t0) / st)), dt = (t1 - t0) / n;
+    let V = 0;
+    for (let i = 0; i <= n; i++) {
+      const d = top - zt(t0 + i * dt);
+      if (d > 0) V += (b * d + m / 2 * d * d) * (i === 0 || i === n ? 0.5 : 1);
+    }
+    return V * dt * h;
+  }
+
   const api = {
     s2Geology, nanBlur, isolines, layerRatio, layerComposite, multiHillshade, layerLineaments, RAMP_RAINBOW,
     jacobiEigen, crosta, layerConvergence, depressions, RAMP_DEPTH,
@@ -3166,6 +3627,8 @@
     s2Indices, layerIndex, NDVI_CLASSES, NDWI_CLASSES, RAMP_NDVI, RAMP_NDWI, SCL_BAD,
     normDigits, parseLatLng, fmtDistance, fmtArea, fmtInt, cardinal, cardinalTo, cardinalShort,
     distance, bearing, pathLength, polygonArea, geoInverse,
+    kdTree, kdNearest, mergeCoincident, variogram, VGM_NAME, vgmAt, fitVariogram, krigeGrid, krigePoints, crossValidate, twiGrid,
+    flowChildren, upstreamTouchesEdge, kirpichTc, scsRunoff, scsPeak, basinAnalysis, reservoirCurve, damFill,
     project, unproject, metersPerPixel, squareBox, zoomForSide, tilesForBox, TILE,
     layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop,
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,
