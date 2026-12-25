@@ -206,3 +206,25 @@ test('وادٍ جانبي يلتقي بالمجرى بعد محور السد: ي
   let side = 0; for (let i = 0; i < G * G; i++) if (r12.mask[i] && !B.mask[i]) side++;
   assert.ok(side > 100, 'البحيرة تمتد في الوادي الجانبي (' + side + ' عقدة)');
 });
+
+test('التقاط المصب: أكبر تجمع ضمن نصف القطر، أو أقرب مجرى يبلغ minArea (من طبقة الجريان)', () => {
+  // مجريان متوازيان: A عند x = 80 بطول الشبكة (كبير)، وB عند x = 86 يبدأ تحت y = 60 (أصغر)، بينهما حافة عند x = 83
+  const G = 161, h = 5, s = 0.02, s2 = 0.15;
+  const Z = grid(G, (x, y) => 400 + s * h * y + s2 * h * (y < 60 ? Math.min(Math.abs(x - 80), Math.abs(x - 86)) : Math.abs(x - 80)));
+  const b0 = NC.basinAnalysis(Z, G, h, 86, 20, { snap: 0 });
+  const bMax = NC.basinAnalysis(Z, G, h, 86, 20, { snap: 10 });
+  assert.equal(bMax.outlet.x, 80, 'بلا minArea: أكبر تجمع ضمن 10 عقد هو المجرى A');
+  assert.ok(bMax.area > 3 * b0.area);
+  const bNear = NC.basinAnalysis(Z, G, h, 86, 20, { snap: 10, minArea: 0.9 * b0.area });
+  assert.deepEqual([bNear.outlet.x, bNear.outlet.y, bNear.area], [86, 20, b0.area], 'المجرى B نفسه يبلغ minArea فهو الأقرب');
+  const mid = (b0.area + bMax.area) / 2, bMid = NC.basinAnalysis(Z, G, h, 86, 20, { snap: 10, minArea: mid });
+  assert.ok(bMid.outlet.x === 80 && bMid.area >= mid, 'minArea أكبر من B: أقرب نقطة على A تبلغه');
+});
+
+test('طبقة الجريان: فرق الارتفاع وأدنى منسوب داخل المربع (لتنبيهي الأرض المنبسطة والبحر)', () => {
+  // مستوٍ يميل نحو الغرب، نصفه تحت الصفر: المربع الداخلي x, y من 16 إلى 47
+  const M = 64, off = 16, N = 32, st = NC.layerWater(grid(M, (x, y) => -5 + 0.1 * x + 0.01 * y), M, off, N, 10).stats;
+  assert.ok(Math.abs(st.zmin - -3.24) < 1e-4, st.zmin);
+  assert.ok(Math.abs(st.relief - 3.41) < 1e-4, st.relief);
+  assert.equal(st.outlet.x, 0.5, 'المصب على الحافة الغربية المنخفضة');
+});

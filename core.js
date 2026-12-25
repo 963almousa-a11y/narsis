@@ -549,10 +549,12 @@
     }
     const meanBearing = (deg(Math.atan2(vx, -vy)) + 360) % 360;
     const bx = best % M - off, by = ((best / M) | 0) - off;
+    let lo = Infinity, hi = -Infinity;
+    for (const v of Ein) { if (v < lo) lo = v; if (v > hi) hi = v; }
     return {
       w: N, h: N, data: out, streams, arrows,
       stats: {
-        meanBearing,
+        meanBearing, relief: hi - lo, zmin: lo,
         outlet: { x: bx + 0.5, y: by + 0.5 },
         // truncated: الحوض يمتد إلى حافة البيانات المحمّلة، فالمساحة حد أدنى لا قيمة كاملة
         catchment: accMax * cs * cs, threshold: thr * cs * cs, truncated: best >= 0 && upstreamTouchesEdge(dir, M, best)
@@ -3424,18 +3426,21 @@
   const scsPeak = (Akm2, Qmm, tcMin) => 0.208 * Akm2 * Qmm / (0.6665 * Math.max(tcMin, 6) / 60);
   const isDiag = (a, b, G) => a % G !== b % G && ((a / G) | 0) !== ((b / G) | 0);
   /** حوض التصريف لنقطة (ox, oy) على شبكة ارتفاع Z بحجم G×G وتباعد h متر (العقدة i,j عند x = i، y = j):
-   *  توجيه D8 بعد ملء المنخفضات، والتقاط المصب إلى أكبر تجمع ضمن snap عقدة، ثم الحوض وخصائصه الشكلية والمائية.
+   *  توجيه D8 بعد ملء المنخفضات، والتقاط المصب إلى أكبر تجمع ضمن snap عقدة (أو إلى أقرب عقدة يبلغ تجمعها minArea م² إن أُعطيت)، ثم الحوض وخصائصه الشكلية والمائية.
    *  touchesEdge = true يعني أن الحوض يبلغ حافة الشبكة فمساحته حد أدنى ويجب توسيع النافذة */
   function basinAnalysis(Z, G, h, ox, oy, opt) {
     opt = opt || {};
     const n = G * G, { dir, acc } = flowRouting(Z, G, h);
     const xi = clamp(Math.round(ox), 0, G - 1), yi = clamp(Math.round(oy), 0, G - 1), r = Math.max(0, Math.round(opt.snap || 0));
-    let o = yi * G + xi;
+    const want = opt.minArea > 0 ? opt.minArea / (h * h) : Infinity;
+    let o = yi * G + xi, near = -1, nd = Infinity;
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-      const x = xi + dx, y = yi + dy;
-      if (x < 0 || y < 0 || x >= G || y >= G || dx * dx + dy * dy > r * r) continue;
-      if (acc[y * G + x] > acc[o]) o = y * G + x;
+      const x = xi + dx, y = yi + dy, d2 = dx * dx + dy * dy, c = y * G + x;
+      if (x < 0 || y < 0 || x >= G || y >= G || d2 > r * r) continue;
+      if (acc[c] > acc[o]) o = c;
+      if (acc[c] >= want && d2 < nd) { nd = d2; near = c; }
     }
+    if (near >= 0) o = near;
     const { start, list } = flowChildren(dir, n), mask = new Uint8Array(n), flen = new Float64Array(n), cells = new Int32Array(n);
     let qt = 1, edge = false;
     mask[o] = 1; cells[0] = o;
