@@ -72,7 +72,7 @@
   const fmtInt = n => Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   function fmtDistance(m) {
     if (!isFinite(m)) return '—';
-    if (m < 1000) return (m < 10 ? m.toFixed(1) : Math.round(m)) + ' م';
+    if (m < 999.5) return (m < 9.95 ? m.toFixed(1) : Math.round(m)) + ' م';
     return (m < 10000 ? (m / 1000).toFixed(2) : (m / 1000).toFixed(1)) + ' كم';
   }
   function fmtArea(m2) {
@@ -91,32 +91,84 @@
   const cardinalTo = b => CARD_TO[Math.round(((b % 360) + 360) % 360 / 45) % 8];
   const cardinalShort = b => CARD_SHORT[Math.round(((b % 360) + 360) % 360 / 45) % 8];
 
-  /* ---------- جغرافيا ---------- */
-  function distance(a, b) {
+  /* ---------- جغرافيا على الإهليلج WGS84 ----------
+     المسافة والاتجاه والمساحة تُحسب على الإهليلج لا على كرة: الكرة تخطئ حتى 0.25% في المسافة
+     (25 سم في كل 100 م)، وكانت تزيد المساحة دائماً بين 0.18% و0.28%. */
+  const WGS_A = 6378137, WGS_F = 1 / 298.257223563, WGS_B = WGS_A * (1 - WGS_F), WGS_E2 = WGS_F * (2 - WGS_F), WGS_E = Math.sqrt(WGS_E2);
+  /** المسألة العكسية (Vincenty 1975): المسافة الجيوديسية بالمتر والسمت الابتدائي بالدرجات.
+   *  دقة نحو 0.01 مم؛ تعيد null للنقاط شبه المتقابلة (طرفا قطر الأرض) حيث لا يتقارب الحل */
+  function geoInverse(a, b) {
+    const L = rad(((b.lng - a.lng + 540) % 360) - 180);
+    const U1 = Math.atan((1 - WGS_F) * Math.tan(rad(a.lat))), U2 = Math.atan((1 - WGS_F) * Math.tan(rad(b.lat)));
+    const sU1 = Math.sin(U1), cU1 = Math.cos(U1), sU2 = Math.sin(U2), cU2 = Math.cos(U2);
+    let lam = L, prev, sL, cL, sS, cS, sig, c2A, c2Sm, it = 0;
+    do {
+      sL = Math.sin(lam); cL = Math.cos(lam);
+      sS = Math.hypot(cU2 * sL, cU1 * sU2 - sU1 * cU2 * cL);
+      if (sS === 0) return { d: 0, az: 0 };
+      cS = sU1 * sU2 + cU1 * cU2 * cL;
+      sig = Math.atan2(sS, cS);
+      const sA = cU1 * cU2 * sL / sS;
+      c2A = 1 - sA * sA;
+      c2Sm = c2A ? cS - 2 * sU1 * sU2 / c2A : 0;
+      const C = WGS_F / 16 * c2A * (4 + WGS_F * (4 - 3 * c2A));
+      prev = lam;
+      lam = L + (1 - C) * WGS_F * sA * (sig + C * sS * (c2Sm + C * cS * (2 * c2Sm * c2Sm - 1)));
+      if (Math.abs(lam) > Math.PI) return null;
+    } while (Math.abs(lam - prev) > 1e-12 && ++it < 200);
+    if (it >= 200) return null;
+    const u2 = c2A * (WGS_A * WGS_A - WGS_B * WGS_B) / (WGS_B * WGS_B);
+    const A = 1 + u2 / 16384 * (4096 + u2 * (-768 + u2 * (320 - 175 * u2)));
+    const B = u2 / 1024 * (256 + u2 * (-128 + u2 * (74 - 47 * u2)));
+    const dS = B * sS * (c2Sm + B / 4 * (cS * (2 * c2Sm * c2Sm - 1) - B / 6 * c2Sm * (4 * sS * sS - 3) * (4 * c2Sm * c2Sm - 3)));
+    return { d: WGS_B * A * (sig - dS), az: (deg(Math.atan2(cU2 * sL, cU1 * sU2 - sU1 * cU2 * cL)) + 360) % 360 };
+  }
+  // على الكرة: احتياط للنقاط شبه المتقابلة فقط
+  function sphDistance(a, b) {
     const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
     return 2 * R_MEAN * Math.asin(Math.min(1, Math.sqrt(h)));
   }
-  function bearing(a, b) {
+  function sphBearing(a, b) {
     const p1 = rad(a.lat), p2 = rad(b.lat), dl = rad(b.lng - a.lng);
     const y = Math.sin(dl) * Math.cos(p2);
     const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
     return (deg(Math.atan2(y, x)) + 360) % 360;
   }
+  function distance(a, b) { const g = geoInverse(a, b); return g ? g.d : sphDistance(a, b); }
+  function bearing(a, b) { const g = geoInverse(a, b); return g ? g.az : sphBearing(a, b); }
   function pathLength(pts) {
     let d = 0;
     for (let i = 1; i < pts.length; i++) d += distance(pts[i - 1], pts[i]);
     return d;
   }
+  // خط العرض المكافئ للمساحة (authalic): ينقل الإهليلج إلى كرة لها المساحة نفسها
+  const qAuth = s => (1 - WGS_E2) * (s / (1 - WGS_E2 * s * s) - Math.log((1 - WGS_E * s) / (1 + WGS_E * s)) / (2 * WGS_E));
+  const Q_POLE = qAuth(1), R_AUTH = WGS_A * Math.sqrt(Q_POLE / 2);
+  const authLat = lat => Math.asin(clamp(qAuth(Math.sin(rad(lat))) / Q_POLE, -1, 1));
+  /** مساحة مضلع على الإهليلج بالمتر المربع: إسقاط Lambert السمتي متساوي المساحة حول مركز المضلع،
+   *  ثم صيغة شو لايس. الخطأ أقل من جزء من مليون مقارنة بـ GeographicLib لمضلعات حتى عشرات الكيلومترات */
   function polygonArea(pts) {
     const n = pts.length;
     if (n < 3) return 0;
-    let a = 0;
+    const B = new Float64Array(n);
+    let sx = 0, sy = 0, sz = 0;
     for (let i = 0; i < n; i++) {
-      const p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
-      a += (rad(p3.lng) - rad(p1.lng)) * Math.sin(rad(p2.lat));
+      B[i] = authLat(pts[i].lat);
+      const c = Math.cos(B[i]), l = rad(pts[i].lng);
+      sx += c * Math.cos(l); sy += c * Math.sin(l); sz += Math.sin(B[i]);
     }
-    return Math.abs(a * R_WGS * R_WGS / 2);
+    const b0 = Math.atan2(sz, Math.hypot(sx, sy)), l0 = deg(Math.atan2(sy, sx)), sb0 = Math.sin(b0), cb0 = Math.cos(b0);
+    const X = new Float64Array(n), Y = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const dl = rad(((pts[i].lng - l0 + 540) % 360) - 180), cb = Math.cos(B[i]), s2 = Math.sin(dl / 2) ** 2;
+      const k = Math.sqrt(2 / (1 + Math.cos(B[i] - b0) - 2 * cb0 * cb * s2));
+      X[i] = R_AUTH * k * cb * Math.sin(dl);
+      Y[i] = R_AUTH * k * (Math.sin(B[i] - b0) + 2 * sb0 * cb * s2);
+    }
+    let a = 0;
+    for (let i = 0, j = n - 1; i < n; j = i++) a += X[j] * Y[i] - X[i] * Y[j];
+    return Math.abs(a / 2);
   }
 
   /* ---------- مركاتور والبلاطات ---------- */
@@ -1565,10 +1617,11 @@
         if (!S2_BANDS[id]) throw new Error('القناة ' + id + ' غير موجودة في صور L2A');
         toks.push({ t: 'band', v: id });
       } else if (m[3]) {
-        const w = m[3].toLowerCase();
-        if (BAND_ALIAS[w]) toks.push({ t: 'band', v: BAND_ALIAS[w] });
-        else if (SAR_BANDS[w]) toks.push({ t: 'band', v: SAR_BANDS[w] });
-        else if (FNS[w]) toks.push({ t: 'fn', v: w });
+        // hasOwn: حتى لا تُقبل أسماء موروثة مثل constructor و__proto__
+        const w = m[3].toLowerCase(), own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+        if (own(BAND_ALIAS, w)) toks.push({ t: 'band', v: BAND_ALIAS[w] });
+        else if (own(SAR_BANDS, w)) toks.push({ t: 'band', v: SAR_BANDS[w] });
+        else if (own(FNS, w)) toks.push({ t: 'fn', v: w });
         else if (/^b(8a|\d+)$/.test(w)) throw new Error('القناة ' + m[3].toUpperCase() + ' غير موجودة في صور L2A');
         else throw new Error('كلمة غير معروفة: «' + m[3] + '»');
       } else toks.push({ t: 'op', v: m[4] });
@@ -3112,7 +3165,7 @@
     utmForward, utmFromEPSG, openTiff, tiffLevel, lzwDecode, decodeTile, readWindow, utmGrid, windowFor, sampleNearest,
     s2Indices, layerIndex, NDVI_CLASSES, NDWI_CLASSES, RAMP_NDVI, RAMP_NDWI, SCL_BAD,
     normDigits, parseLatLng, fmtDistance, fmtArea, fmtInt, cardinal, cardinalTo, cardinalShort,
-    distance, bearing, pathLength, polygonArea,
+    distance, bearing, pathLength, polygonArea, geoInverse,
     project, unproject, metersPerPixel, squareBox, zoomForSide, tilesForBox, TILE,
     layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop,
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,

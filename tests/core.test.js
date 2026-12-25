@@ -1,0 +1,132 @@
+/* اختبارات محرك الحساب core.js — بلا أي مكتبة خارجية.
+   التشغيل: node --test tests/
+   القيم المرجعية في reference.json مولّدة من مكتبات مستقلة (pyproj وmgrs وpygeomag) بالسكربت gen_reference.py */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const NC = require('../core.js');
+const R = require('./reference.json');
+
+const P = (lat, lng) => ({ lat, lng });
+const angDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+
+test('UTM: التحويل والنطاق مطابقان لـ PROJ (خطأ أقل من 1 مم)', () => {
+  for (const u of R.utm) {
+    const t = NC.toUTM(u.lat, u.lng);
+    assert.equal(t.zone, u.zone, 'نطاق ' + u.lat + ',' + u.lng);
+    assert.ok(Math.abs(t.E - u.E) < 1e-3 && Math.abs(t.N - u.N) < 1e-3, 'E/N عند ' + u.lat + ',' + u.lng);
+    const b = NC.utmInverse(u.E, u.N, u.zone, u.south);
+    assert.ok(NC.distance(b, u) < 1e-2, 'العكسي عند ' + u.lat + ',' + u.lng);
+  }
+});
+
+test('MGRS: النص يطابق مكتبة mgrs، والقراءة تعود إلى المربع نفسه', () => {
+  for (const u of R.utm) {
+    const mine = NC.mgrsText(u, 5).replace(/ /g, '');
+    // مكتبة mgrs تضيف صفراً قبل النطاقات 1–9 («01T»)، وكلا الشكلين صحيح
+    assert.equal(mine.padStart(u.mgrs5.length, '0'), u.mgrs5);
+    const back = NC.parseLatLng(u.mgrs5);
+    assert.ok(back && NC.distance(back, u) < 1.5, 'قراءة ' + u.mgrs5);
+  }
+});
+
+test('الانحراف المغناطيسي WMM2025 مطابق لـ pygeomag', () => {
+  for (const d of R.declination) assert.ok(Math.abs(NC.magDeclination(d.lat, d.lng, d.alt, d.year) - d.D) < 1e-6);
+});
+
+test('المسافة على الإهليلج WGS84: خطأ أقل من 1 مم مقابل GeographicLib', () => {
+  for (const g of R.geodesic) {
+    const d = NC.distance(P(g.a[0], g.a[1]), P(g.b[0], g.b[1]));
+    assert.ok(Math.abs(d - g.dist) < 1e-3, 'مسافة ' + g.dist.toFixed(0) + ' م: ' + d + ' بدل ' + g.dist);
+  }
+});
+
+test('الاتجاه (السمت) على الإهليلج: خطأ أقل من 0.0001°', () => {
+  for (const g of R.geodesic) {
+    const b = NC.bearing(P(g.a[0], g.a[1]), P(g.b[0], g.b[1]));
+    assert.ok(angDiff(b, g.az) < 1e-4, 'سمت ' + b + ' بدل ' + g.az);
+  }
+});
+
+test('المساحة على الإهليلج: خطأ نسبي أقل من جزء من مئة ألف (0.001%)', () => {
+  for (const a of R.areas) {
+    const m = NC.polygonArea(a.ring.map(p => P(p[0], p[1])));
+    assert.ok(Math.abs(m - a.area) / a.area < 1e-5, 'مساحة ' + a.area.toFixed(1) + ' م²: ' + m);
+  }
+});
+
+test('المسافة والاتجاه: حالات حدّية', () => {
+  assert.equal(NC.distance(P(33.5, 36.2), P(33.5, 36.2)), 0);
+  assert.ok(Math.abs(NC.distance(P(10, 179.999), P(10, -179.999)) - 219.28) < 0.01, 'عبور خط التاريخ');
+  const anti = NC.distance(P(0, 0), P(0.5, 179.7));
+  assert.ok(Number.isFinite(anti) && anti > 1.99e7 && anti < 2.01e7, 'نقطتان متقابلتان تقريباً');
+  assert.ok(Number.isFinite(NC.bearing(P(0, 0), P(0.5, 179.7))));
+  assert.ok(Math.abs(NC.distance(P(90, 0), P(89, 10)) - 111693.865) < 0.01, 'القطب');
+});
+
+test('المساحة: مضلع يعبر خط التاريخ، ومضلع بأقل من 3 نقاط', () => {
+  const sq = [P(10, 179.999), P(10, -179.999), P(10.001, -179.999), P(10.001, 179.999)];
+  const ref = [P(10, 0), P(10, 0.002), P(10.001, 0.002), P(10.001, 0)];
+  assert.ok(Math.abs(NC.polygonArea(sq) - NC.polygonArea(ref)) < 1e-6 * NC.polygonArea(ref));
+  assert.equal(NC.polygonArea([P(1, 1), P(1, 2)]), 0);
+});
+
+test('قراءة الإحداثيات بكل الصيغ المعلنة', () => {
+  const T = P(33.5138, 36.2765);
+  const ok = {
+    'عشري': '33.5138, 36.2765', 'أرقام عربية': '٣٣٫٥١٣٨، ٣٦٫٢٧٦٥', 'أرقام فارسية': '۳۳.۵۱۳۸ ۳۶.۲۷۶۵',
+    'DMS': '33°30\'49.68"N 36°16\'35.4"E', 'DMS برموز عربية': '33°30′49.68″N 36°16′35.4″E', 'DDM': '33°30.8280\'N 36°16.5900\'E',
+    'حرف قبل': 'N33.5138 E36.2765', 'حرف بعد': '36.2765E 33.5138N',
+    'دبوس Google': 'https://www.google.com/maps/place/X/@33.60,36.40,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d33.5138!4d36.2765!16s',
+    'Google q': 'https://maps.google.com/?q=33.5138,36.2765', 'Google @': 'https://www.google.com/maps/@33.5138,36.2765,15z',
+    'Google مرمّز': 'https://www.google.com/maps?q=33.5138%2C36.2765', 'geo:': 'geo:33.5138,36.2765?z=17',
+    'OSM': 'https://www.openstreetmap.org/#map=17/33.5138/36.2765', 'OSM marker': 'https://www.openstreetmap.org/?mlat=33.5138&mlon=36.2765#map=17/33.5/36.2',
+    'Apple': 'https://maps.apple.com/?ll=33.5138,36.2765&q=Pin'
+  };
+  for (const [k, s] of Object.entries(ok)) {
+    const p = NC.parseLatLng(s);
+    assert.ok(p && NC.distance(p, T) < 0.01, k + ': ' + JSON.stringify(p));
+  }
+  for (const s of ['37S 247029 3711570', '37 247029 3711570', 'UTM 37S 247029mE 3711570mN', '37S BT 47029 11570', '37SBT4702911570', '37sbt4702911570']) {
+    const p = NC.parseLatLng(s);
+    assert.ok(p && NC.distance(p, T) < 1.5, s);
+  }
+  for (const s of ['hello', '95, 200', '', '37S BT 470 1157']) assert.equal(NC.parseLatLng(s), null, s);
+  assert.equal(NC.parseLatLng('33.5138, 36.2765').swappable, true);
+});
+
+test('عرض المسافة والمساحة', () => {
+  assert.equal(NC.fmtDistance(5.234), '5.2 م');
+  assert.equal(NC.fmtDistance(999.4), '999 م');
+  assert.equal(NC.fmtDistance(999.6), '1.00 كم');
+  assert.equal(NC.fmtDistance(1234), '1.23 كم');
+  assert.equal(NC.fmtDistance(45678), '45.7 كم');
+  assert.deepEqual(NC.fmtArea(1000), { m2: '1,000 م²', donum: '1.00 دونم', ha: '0.10 هكتار', km2: '' });
+});
+
+test('مفسّر المعادلات: يقبل الصحيح ويرفض كل ما سواه', () => {
+  for (const s of ['(B8-B4)/(B8+B4)', 'B8A/B4', 'sqrt(B4)', '(B8 − B4) ÷ (B8 + B4)', 'max(B2,B3)', '-B4^2', 'nir/red', 'db(VV)'])
+    assert.doesNotThrow(() => NC.compileFormula(s), s);
+  for (const s of ['constructor', '__proto__', 'toString', 'B8.constructor', 'alert(1)', 'this', 'B8;alert(1)', '[1]', '`x`', 'eval("1")', 'Function("x")()', 'B13', 'x=1', 'hasownproperty', 'valueof', '__defineGetter__'])
+    assert.throws(() => NC.compileFormula(s), s);
+  const F = NC.compileFormula('(B8-B4)/(B8+B4)');
+  assert.deepEqual(F.bands, ['B4', 'B8']);
+  const out = NC.evalFormula(F, { B4: Float32Array.of(0.1, 0.2), B8: Float32Array.of(0.5, 0.2) }, new Uint8Array(2));
+  assert.ok(Math.abs(out[0] - 0.4 / 0.6) < 1e-6 && out[1] === 0);
+});
+
+test('ملفات ZIP وKML وGeoTIFF وشبكة Surfer', async () => {
+  const enc = new TextEncoder(), zlib = require('node:zlib');
+  assert.equal(NC.crc32(enc.encode('123456789')) >>> 0, 0xCBF43926);
+  const files = [{ name: 'doc.kml', data: enc.encode('<kml/>') }, { name: 'عربي.txt', data: enc.encode('مرحبا') }];
+  const back = await NC.unzip(NC.zipStore(files), async u => new Uint8Array(zlib.inflateRawSync(Buffer.from(u))));
+  assert.deepEqual([...back.keys()], ['doc.kml', 'عربي.txt']);
+  assert.equal(new TextDecoder().decode(back.get('عربي.txt')), 'مرحبا');
+  const kml = NC.buildKML({ name: 'a <&> "b"', placemarks: [{ name: 'دبوس <1>', lat: 33.5, lng: 36.2, color: 'red' }] });
+  assert.ok(kml.includes('a &lt;&amp;&gt;') && kml.includes('36.2,33.5,0'));
+  const tif = NC.writeGeoTIFF({ w: 4, h: 3, data: new Float32Array(12).fill(1), x0: 247000, y0: 3712000, px: 10, py: 10, epsg: 32637 });
+  const u8 = new Uint8Array(tif.buffer || tif);
+  assert.equal(String.fromCharCode(u8[0], u8[1]), 'II');
+  const grd = NC.surferGRD(Float32Array.of(1, 2, 3, NaN), 2, 0, 10, 0, 10).split('\n');
+  assert.deepEqual(grd.slice(0, 6), ['DSAA', '2 2', '0 10', '0 10', '1 3', '3 1.70141e+38']);
+});
