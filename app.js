@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.3';
+  const VERSION = '2.4';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -661,7 +661,7 @@
       : modeSel === 'ai'
         ? 'ذكاء Google Earth AI: تضمينات AlphaEarth من Google DeepMind (بصمة سنوية لكل 10 م من 2017 إلى 2025). ابحث عن أماكن تشبه نقطة تعرفها، وصنّف الأرض آلياً، واكشف ما تغيّر بين سنتين. بلا حساب، ويُنزّل نحو 2 إلى 10 ميغابايت لكل سنة في مربع 1 كم.'
       : modeSel === 'surfer'
-        ? 'طبقات ست بأسلوب Satellite Map Analyzer (المسح، عزل الأحمر، الحواف، خطوط التساوي، القيم القصوى، المطابقة) وست خرائط Surfer، لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو مؤشر الرطوبة TWI أو مؤشرات Sentinel-2 أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك الميدانية (بالكريغنغ). كلها لسطح الأرض فقط.'
+        ? 'طبقات ست بأسلوب Satellite Map Analyzer (المسح، عزل الأحمر، الحواف، خطوط التساوي، القيم القصوى، المطابقة) وست خرائط Surfer، لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو مؤشر الرطوبة TWI أو عمق المنخفضات المغلقة أو مؤشرات Sentinel-2 أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك الميدانية (بالكريغنغ). كلها لسطح الأرض فقط.'
       : modeSel === 'studio'
         ? 'أرشيف Sentinel-2 بكل تواريخه: 12 تركيبة ألوان و35 مؤشراً ومعادلتك الخاصة، ومقارنة تاريخين وخريطة التغيّر، وسلسلة زمنية، وتصنيف ومناطق. مربعا 20 و50 كم يُقرآن بدقة أقل (40 و80 م) فيبقى التحميل خفيفاً.'
         : 'تباين وخضرة وحواف وانحدار وكنتور وجريان مياه وNDVI ورطوبة.';
@@ -2842,6 +2842,9 @@
     twi: { name: 'مؤشر الرطوبة الطبوغرافي TWI', grp: 'dem', unit: '', title: 'TWI', hi: 'يتجمع فيه الماء أكثر', lo: 'أجف (حواف ومنحدرات)', dec: 1, clip: 1, minThr: 0.2, minSide: 150, scan: 'المسح الطبوغرافي',
       f: 'TWI = ln(a ÷ tan β)', src: 'من نموذج الارتفاع: a المساحة المساهمة لكل متر عرض بتوزيع متعدد الاتجاهات (MFD)، وβ الانحدار',
       note: 'TWI يبيّن أين يميل الجريان السطحي ورطوبة التربة القريبة من السطح إلى التجمع بحسب شكل الأرض وحده، فهو أعلى في بطون الأودية والمنخفضات. لا يقيس المياه الجوفية، ويتأثر بدقة نموذج الارتفاع (نحو 30 م)، والماء الآتي من خارج المربع لا يُحسب فتقل قيمه قرب الحافة العليا.' },
+    sink: { name: 'عمق المنخفضات المغلقة', grp: 'dem', unit: 'م', title: 'عمق المنخفض (م)', hi: 'أعمق', lo: 'أقل عمقاً', dec: 1, clip: 0, down: 1, minThr: 0.1, minSide: 300, scan: 'المسح الطبوغرافي',
+      f: 'D = F − z ، وF منسوب الماء بعد ملء كل منخفض حتى أخفض نقطة في حافته', src: 'من نموذج الارتفاع (نحو 30 م): ملء المنخفضات من حواف المربع بالفيضان ذي الأولوية، ثم إبقاء ما يزيد عمقه على 2 م في هكتار على الأقل',
+      note: 'المنخفض المغلق حفرة في سطح الأرض لا يخرج منها ماء المطر حتى تمتلئ إلى أخفض نقطة في حافتها، والعمق هنا عمق هذه الحفرة من حافتها. قد يكون حفرة انهدام فوق فراغ انهار في صخر كلسي أو جبسي، أو فوهة، أو سبخة، أو مقلعاً أو بركة، أو خطأً في نموذج الارتفاع عند جسر أو طريق مرتفع أو مبانٍ، فقارنه بالصورة قبل أي حكم. نموذج الارتفاع دقته نحو 30 م وخطؤه بضعة أمتار، فلا يظهر إلا ما يزيد عمقه على 2 م في هكتار على الأقل. الفراغ تحت الأرض لا يظهر ما لم يغيّر شكل السطح، وهذا العمق ليس عمق أي فراغ.' },
     ndvi: { name: 'NDVI النبات', grp: 's2', unit: '', title: 'NDVI', hi: 'نبات أكثف', lo: 'نبات أقل', dec: 3, clip: 1, minThr: 0.01, minSide: 200, scan: 'المسح الطيفي',
       f: 'NDVI = (B8 − B4) ÷ (B8 + B4)', note: 'NDVI يقيس كثافة النبات وحيويته على السطح. فروقه قد تعكس رطوبة التربة أو نوعها، ولا تكشف بنفسها ما تحت الأرض.' },
     ndwi: { name: 'NDWI الرطوبة', grp: 's2', unit: '', title: 'NDWI', hi: 'أرطب', lo: 'أجف', dec: 3, clip: 1, minThr: 0.01, minSide: 200, scan: 'المسح الطيفي',
@@ -2872,9 +2875,9 @@
     pse: { name: 'خطأ تقدير الكريغنغ σ', grp: 'pts', unit: '', title: 'σ الكريغنغ (بوحدة القراءات)', hi: 'تقدير أقل ثقة', lo: 'تقدير أوثق', dec: 2, clip: 0, minThr: 0, scan: 'مسح القراءات',
       f: 'σ² = Σ λᵢ·γ(dᵢ₀) + μ', note: 'σ الانحراف المعياري المتوقع لخطأ التقدير بحسب نموذج المتغير وتوزيع قراءاتك: صفر عند كل قراءة ويكبر بالابتعاد عنها. حيث يكبر σ تحتاج الخريطة قراءات إضافية قبل الاعتماد عليها.' }
   };
-  const SF_GROUPS = [['صورة القمر', ['img']], ['نموذج الارتفاع', ['dem', 'slope', 'tpi', 'twi']], ['Sentinel-2 (الطيف)', ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron']],
+  const SF_GROUPS = [['صورة القمر', ['img']], ['نموذج الارتفاع', ['dem', 'slope', 'tpi', 'twi', 'sink']], ['Sentinel-2 (الطيف)', ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron']],
     ['Sentinel-1 (الرادار)', ['vv', 'vh', 'pr', 'dvv']], ['الدمج والقراءات', ['mix', 'pts', 'pse']]];
-  const SF_S2 = ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron'], SF_S1 = ['vv', 'vh', 'pr', 'dvv'], SF_DEMV = ['dem', 'slope', 'tpi', 'twi'], SF_PTS = ['pts', 'pse'];
+  const SF_S2 = ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron'], SF_S1 = ['vv', 'vh', 'pr', 'dvv'], SF_DEMV = ['dem', 'slope', 'tpi', 'twi', 'sink'], SF_PTS = ['pts', 'pse'];
   const SF_W0 = { sar: 40, spec: 35, topo: 25 }, SF_WN = { sar: 'تغيّر الرادار', spec: 'الطيف NDVI/NDWI', topo: 'التضاريس TPI' };
   const SF_SARM = [1, 3, 6, 12];
   const sfWait = (S, v) => (SF_VARS[v].grp === 's2' || v === 'mix') && S.s2wait || (SF_VARS[v].grp === 's1' || v === 'mix') && S.s1wait;
@@ -2948,6 +2951,12 @@
         S.Z.slope = NC.terrainDerivatives(Z, q.G, q.h).slope;
         S.Z.tpi = NC.tpiGrid(Z, q.G, Math.max(2, Math.round(150 / q.h)));
         S.Z.twi = NC.twiGrid(Z, q.G, q.h);
+        if (side >= SF_VARS.sink.minSide) {
+          // العتبتان (2 م وهكتار) كطبقة «المنخفضات المغلقة» في التحليل الجيولوجي، حتى يتفق الأداتان
+          const Dp = NC.depressions(Z, q.G, 0, q.G, q.h, 2, 10000);
+          S.dep = Dp.comps.map(c => { const E = q.E0 + (c.x - 0.5) * q.h, N = q.N1 - (c.y - 0.5) * q.h; return Object.assign(c, { E, N, ll: NC.utmInverse(E, N, q.zone, q.south) }); });
+          if (S.dep.length) S.Z.sink = Dp.depth; else S.fail.sink = 'لا توجد في هذا المربع منخفضات مغلقة يزيد عمقها على 2 م في هكتار على الأقل.';
+        } else S.fail.sink = 'المنخفضات المغلقة تحتاج مربعاً ضلعه 300 م فأكثر، لأن أصغر منخفض يُعتد به في نموذج ارتفاع دقته 30 م مساحته نحو هكتار.';
       } else for (const k of SF_DEMV) S.fail[k] = 'تعذّر تحميل بيانات الارتفاع: ' + why(rd.reason);
     }
     if (sfWait(S, S.v)) { const g = SF_VARS[S.v].grp; renderAnalysisPanel(); await Promise.all([g === 's1' ? null : s2p, g === 's2' ? null : s1p]); if (id !== runId) return; }
@@ -3307,8 +3316,9 @@
     return cv;
   }
   function sf3D(an, k, W3, H3) {
-    const S = an.sf, a = S.a, q = an.sq, Z0 = S.Z[S.v], G2 = k === 4 ? Math.min(q.G, 121) : 61, Z = NC.resampleGrid(Z0, q.G, G2);
+    const S = an.sf, a = S.a, q = an.sq, Z0 = S.Z[S.v], G2 = k === 4 ? Math.min(q.G, 121) : 61, Z = NC.resampleGrid(Z0, q.G, G2), dn = SF_VARS[S.v].down;
     if (a.clip) for (let i = 0; i < Z.length; i++) Z[i] = Math.min(a.hi, Math.max(a.lo, Z[i]));
+    if (dn) for (let i = 0; i < Z.length; i++) Z[i] = -Z[i];
     const pr = NC.project3D(Z, G2, { az: SF_VIEWS[S.view].az, tilt: 30, height: a.rel }), bx = pr.box, padL = 120, padR = 20, padY = 34;
     const sc = Math.min((W3 - padL - padR) / (bx.x1 - bx.x0), (H3 - 2 * padY) / (bx.y1 - bx.y0));
     const ox = padL + ((W3 - padL - padR) - (bx.x1 - bx.x0) * sc) / 2 - bx.x0 * sc, oy = padY + ((H3 - 2 * padY) - (bx.y1 - bx.y0) * sc) / 2 + bx.y1 * sc;
@@ -3323,11 +3333,11 @@
       const avg = (Z[j[0]] + Z[j[1]] + Z[j[2]] + Z[j[3]]) / 4;
       if (k === 4) {
         const dzx = (zm(Z[j[1]]) + zm(Z[j[2]]) - zm(Z[j[0]]) - zm(Z[j[3]])) / (2 * cs), dzn = (zm(Z[j[0]]) + zm(Z[j[1]]) - zm(Z[j[2]]) - zm(Z[j[3]])) / (2 * cs);
-        const l = Math.hypot(dzx, dzn, 1), sh = 0.42 + 0.66 * Math.max(0, (-dzx * Lx - dzn * Ly + Lz) / l), c = NC.RAMP_SURFER((avg - pr.min) / rg).map(v => Math.min(255, v * sh));
+        const l = Math.hypot(dzx, dzn, 1), sh = 0.42 + 0.66 * Math.max(0, (-dzx * Lx - dzn * Ly + Lz) / l), c = NC.RAMP_SURFER(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg).map(v => Math.min(255, v * sh));
         x.fillStyle = x.strokeStyle = rgb(c); x.lineWidth = 0.7; x.fill(); x.stroke();
       } else {
         x.fillStyle = '#fff'; x.fill();
-        x.strokeStyle = rgb(NC.RAMP_SURFER((avg - pr.min) / rg).map(v => v * 0.78)); x.lineWidth = 1.1; x.stroke();
+        x.strokeStyle = rgb(NC.RAMP_SURFER(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg).map(v => v * 0.78)); x.lineWidth = 1.1; x.stroke();
       }
     }
     // الجوانب الأمامية من السطح حتى القاعدة
@@ -3479,7 +3489,7 @@
     if (id === 'fill' || id === 'cimg' || id === 'iso') lines.push('الفاصل بين خطوط الكنتور ' + sfIso(sfFmt(a.iv, a.dec)) + u + (a.mj > 1 ? '، والخط الرئيسي المرقّم كل ' + sfIso(sfFmt(a.iv * a.mj, a.dec)) + u : '') + ' · عدد المستويات ' + sfIso(String(a.lv.length)));
     if (id === 'cimg' || id === 'match') lines.push('صورة الأساس: Esri World Imagery، مُعاد إسقاطها إلى مربع UTM');
     if (id === 'shade') lines.push('الإضاءة من الشمال الغربي ' + sfIso('(315°)') + ' بارتفاع ' + sfIso('45°') + (V.elev ? ' · تضخيم رأسي للظل ' + sfIso('×' + a.zf.toFixed(a.zf < 10 ? 1 : 0)) : ''));
-    if (id === 's3d' || id === 'w3d') lines.push('منظر متوازٍ من ' + SF_VIEWS[S.view].l + ' بميل ' + sfIso('30°') + (a.ve ? ' · تضخيم رأسي ' + sfIso('×' + a.ve.toFixed(a.ve < 10 ? 1 : 0)) : ' · ارتفاع السطح يمثّل قيمة Z'));
+    if (id === 's3d' || id === 'w3d') lines.push('منظر متوازٍ من ' + SF_VIEWS[S.view].l + ' بميل ' + sfIso('30°') + (a.ve ? ' · تضخيم رأسي ' + sfIso('×' + a.ve.toFixed(a.ve < 10 ? 1 : 0)) : (V.down ? ' · الحفر مرسومة نزولاً بعمقها تحت حافتها' : ' · ارتفاع السطح يمثّل قيمة Z')));
     if (id === 'resid') lines.push('المتبقي = القيمة ناقص الاتجاه الإقليمي (مستوٍ بأقل المربعات ثم تنعيم غاوسي بنصف قطر ' + sfIso(sfFmt(a.sigma * q.h, 0)) + ' م) · حد الشذوذ ' + sfIso('±' + sfFmt(a.res.thr, zd + 1)) + u);
     if (id === 'scan' || id === 'ext' || id === 'match') lines.push((a.lz.global ? 'Z = (V − μ) ÷ σ على كامل المربع · σ = ' + sfIso(sfFmt(a.lz.floor, zd + 2)) + u
       : 'Z = (V − μ_local) ÷ σ_local · μ_local متوسط نافذة ' + sfIso(sfFmt((2 * Math.max(3, Math.round((q.G - 1) / 10)) + 1) * q.h, 0)) + ' م · σ_local النموذجي ' + sfIso(sfFmt(a.lz.floor, zd + 2)) + u) +
@@ -3492,18 +3502,25 @@
       x.font = '21px ' + SF_FONT; const w = x.measureText(t).width;
       T(t, R0, y, w > R0 - 70 ? Math.max(14, 21 * (R0 - 70) / w) : 21, { rtl: 1, c: '#3b4654' }); y += 34;
     }
-    const Zs = id === 'resid' ? a.zones : id === 'ext' || id === 'match' ? a.z6 : null;
+    // متغير المنخفضات: جدول المنخفضات نفسها (الأعمق أولاً) في كل الخرائط بدل مناطق الشذوذ
+    const dep = S.v === 'sink' && S.dep, Zs = dep || (id === 'resid' ? a.zones : id === 'ext' || id === 'match' ? a.z6 : null);
     if (Zs && Zs.length) {
       y += 10;
       const cols = [R0, R0 - 70, R0 - 270, R0 - 450, R0 - 660, R0 - 880];
-      ['#', 'النوع', id === 'resid' ? 'الشدة' : 'الذروة Z', 'المساحة', 'Easting', 'Northing'].forEach((h, i) => T(h, cols[i], y, 19, { rtl: 1, b: 1, c: '#111' }));
+      (dep ? ['#', 'أقصى عمق', 'المساحة', '', 'Easting', 'Northing'] : ['#', 'النوع', id === 'resid' ? 'الشدة' : 'الذروة Z', 'المساحة', 'Easting', 'Northing']).forEach((h, i) => T(h, cols[i], y, 19, { rtl: 1, b: 1, c: '#111' }));
       y += 10; x.fillStyle = '#c8cfd6'; x.fillRect(cols[5] - 200, y, R0 - cols[5] + 200, 1.5); y += 30;
       Zs.slice(0, 10).forEach((z, i) => {
         const hiC = id === 'resid' ? '#a0101e' : '#00845a', loC = id === 'resid' ? '#123c96' : '#111';
         T(String(i + 1), cols[0], y, 19, { rtl: 1, c: '#111' });
-        T(z.sign > 0 ? V.hi : V.lo, cols[1], y, 19, { rtl: 1, c: z.sign > 0 ? hiC : loC });
-        T(id === 'resid' ? sfIso((z.peak > 0 ? '+' : '') + sfFmt(z.peak, zd + 1)) + u : sfIso((z.peak > 0 ? '+' : '') + z.peak.toFixed(1) + 'σ'), cols[2], y, 19, { rtl: 1, c: '#222' });
-        T(areaText(z.area), cols[3], y, 19, { rtl: 1, c: '#222' });
+        if (dep) {
+          T(sfIso(z.depth.toFixed(1)) + ' م', cols[1], y, 19, { rtl: 1, c: '#123c96' });
+          T(areaText(z.area), cols[2], y, 19, { rtl: 1, c: '#222' });
+          T(z.edge ? 'عند الحافة' : '', cols[3], y, 19, { rtl: 1, c: '#8a2a1f' });
+        } else {
+          T(z.sign > 0 ? V.hi : V.lo, cols[1], y, 19, { rtl: 1, c: z.sign > 0 ? hiC : loC });
+          T(id === 'resid' ? sfIso((z.peak > 0 ? '+' : '') + sfFmt(z.peak, zd + 1)) + u : sfIso((z.peak > 0 ? '+' : '') + z.peak.toFixed(1) + 'σ'), cols[2], y, 19, { rtl: 1, c: '#222' });
+          T(areaText(z.area), cols[3], y, 19, { rtl: 1, c: '#222' });
+        }
         T(sfFmt(z.E, 0), cols[4], y, 19, { al: 'right', c: '#222' });
         T(sfFmt(z.N, 0), cols[5], y, 19, { al: 'right', c: '#222' });
         y += 30;
@@ -3626,15 +3643,22 @@
         '<p>الفاصل بين الخطوط ' + n(a.iv, a.dec) + (a.mj > 1 ? '، والرئيسي المرقّم كل ' + n(a.iv * a.mj, a.dec) : '') + ' · ' + a.lv.length + ' مستوى. الأزرق الأدنى والأبيض الأعلى.</p>';
     } else if (id === 'ext' || id === 'match') {
       h += '<div class="k">' + sw(NC.SF_EMERALD, V.hi + ' من محيطه') + (id === 'ext' ? sw(NC.SF_GOLD, 'عادي') : '') + sw([0, 0, 0], V.lo + ' من محيطه') + '</div>' +
-        (a.z6.length ? '<p>' + a.z6.length + ' منطقة تجاوزت |Z| ≥ 2' + (id === 'match' ? '. حرّك الشفافية لترى ما تحتها في الصورة، واضغط رقماً للانتقال إليه.' : '.') + '</p>' + chips(a.z6, 1)
+        (a.z6.length ? '<p>' + a.z6.length + ' منطقة تجاوزت |Z| ≥ 2' + (id === 'match' ? '. حرّك الشفافية لترى ما تحتها في الصورة، واضغط رقماً للانتقال إليه.' : '.') + '</p>' + (S.v === 'sink' ? '' : chips(a.z6, 1))
           : '<p>لا توجد قيم قصوى واضحة: كل المربع ضمن تغيّر محيطه الطبيعي في هذا المتغير.</p>');
     } else if (id === 'fill') {
       const c = a.cols, nb = c.length;
       h += bar('linear-gradient(90deg,' + c.map((col, b) => rgb(col) + ' ' + (b / nb * 100).toFixed(2) + '% ' + ((b + 1) / nb * 100).toFixed(2) + '%').join(',') + ')', (a.clip ? '≤ ' : '') + sfFmt(a.lo, zd), (a.clip ? '≥ ' : '') + sfFmt(a.hi, zd));
     } else if (id === 'resid') h += bar(grad(NC.RAMP_RESID), V.lo + ' من محيطه', V.hi + ' من محيطه');
     else h += bar(grad(id === 'shade' && V.elev ? NC.RAMP_ELEV : NC.RAMP_SURFER), (a.clip ? '≤ ' : '') + sfFmt(a.lo, zd), (a.clip ? '≥ ' : '') + sfFmt(a.hi, zd));
+    if (S.v === 'sink' && S.dep && S.dep.length) {
+      const L = S.dep;
+      h += '<p><b>' + L.length + '</b> منخفض مغلق، أعمقها <b><span class="ltr">' + L[0].depth.toFixed(1) + '</span> م</b> تحت حافته. الأرقام من الأعمق، واضغط رقماً للانتقال إليه:</p><div class="chips">' +
+        L.slice(0, 8).map((c, i) => '<button class="chip" data-act="goto" data-lat="' + c.ll.lat.toFixed(6) + '" data-lng="' + c.ll.lng.toFixed(6) + '"><b>' + (i + 1) + '</b> عمق <span class="ltr">' + c.depth.toFixed(1) + '</span> م<small>' +
+          areaText(c.area) + (c.edge ? ' · عند الحافة' : '') + '</small></button>').join('') + '</div>' +
+        (L.some(c => c.edge) ? '<p class="note">«عند الحافة»: المنخفض يبلغ حافة المربع فقد يمتد خارجه، فعمقه ومساحته حد أدنى. انقل مركز المربع إليه أو كبّره.</p>' : '');
+    }
     if (id === 'fill' || id === 'cimg') h += '<p>الفاصل بين الخطوط ' + n(a.iv, a.dec) + (a.mj > 1 ? '، والرئيسي المرقّم كل ' + n(a.iv * a.mj, a.dec) : '') + ' · ' + a.lv.length + ' مستوى</p>';
-    if (id === 's3d' || id === 'w3d') h += '<p>منظر من ' + SF_VIEWS[S.view].l + ' بميل 30°' + (a.ve ? ' · تضخيم رأسي <span class="ltr">×' + a.ve.toFixed(a.ve < 10 ? 1 : 0) + '</span>' : ' · ارتفاع السطح يمثّل قيمة Z') + '</p>';
+    if (id === 's3d' || id === 'w3d') h += '<p>منظر من ' + SF_VIEWS[S.view].l + ' بميل 30°' + (a.ve ? ' · تضخيم رأسي <span class="ltr">×' + a.ve.toFixed(a.ve < 10 ? 1 : 0) + '</span>' : (V.down ? ' · الحفر مرسومة نزولاً بعمقها تحت حافتها' : ' · ارتفاع السطح يمثّل قيمة Z')) + '</p>';
     if (id === 'resid') {
       h += '<p>' + (V.grp === 'dem' ? 'مواضع أعلى أو أخفض من محيطها: تلال صغيرة أو أكوام أو حفر أو منخفضات.' : 'مواضع ' + V.hi + ' أو ' + V.lo + ' من محيطها.') + ' عددها <b>' + a.zones.length + '</b> (حدّها <span class="ltr">±' + sfFmt(a.res.thr, zd + 1) + '</span>' + u + ').</p>' + chips(a.zones, 0);
     } else if (id !== 'red') {
@@ -3655,7 +3679,7 @@
     if (V.grp === 's1' && S.s1) out.push('رادار ' + S.s1.plat + ' مسار ' + dirText(S.s1.dir) + ' ' + S.s1.orbit + ': t₂ ' + d(S.s1.t2) + (S.s1.t1 ? '، وt₁ ' + d(S.s1.t1) : ''));
     if (SF_PTS.includes(S.v) && S.ptsInfo) out.push(S.ptsInfo.n + ' قراءة من ' + S.ptsInfo.name + (S.ptsInfo.out ? ' · ' + S.ptsInfo.out + ' خارج المربع' : '') + (S.ptsInfo.skipped ? ' · ' + S.ptsInfo.skipped + ' سطر غير مقروء' : '') +
       (S.v === 'pse' || S.ptsMethod === 'krig' ? ' · كريغنغ عادي لأقرب 16 قراءة' : ' · IDW بالقوة 2 لأقرب 12 نقطة') + (S.krig && S.krig.n < S.ptsInfo.n ? ' · دُمجت ' + (S.ptsInfo.n - S.krig.n) + ' قراءة مكررة الموقع بمتوسطها' : ''));
-    for (const v of ['img', 'dem', 'ndvi', 'vv', 'dvv', 'mix']) { const m = S.fail[v]; if (m && !S.Z[v] && !sfWait(S, v) && !seen.has(m)) { seen.add(m); out.push(m); } }
+    for (const v of ['img', 'dem', 'sink', 'ndvi', 'vv', 'dvv', 'mix']) { const m = S.fail[v]; if (m && !S.Z[v] && !sfWait(S, v) && !seen.has(m)) { seen.add(m); out.push(m); } }
     if (S.s2wait || S.s1wait) out.push('جارٍ تحميل ' + [S.s2wait && 'Sentinel-2', S.s1wait && 'Sentinel-1'].filter(Boolean).join(' و') + ' في الخلفية…');
     return out.length ? '<p class="note">' + out.map(esc).join('<br>') + '</p>' : '';
   }
@@ -3881,6 +3905,7 @@
         '<b>الكريغنغ العادي</b> (الطريقة الافتراضية في Surfer): ' + f('Z = Σ λᵢ·zᵢ ، Σ λᵢ = 1') + ' بأوزان تُحسب من <b>المتغير</b> ' + f('γ(h) = Σ (zᵢ − zⱼ)² ÷ 2N(h)') + ' الذي يُطابَق آلياً بنموذج كروي أو أسي (أثر الكتلة c₀ والعتبة c والمدى a) أو خطي أو قوة ' + f('γ = c₀ + c·dᵖ') + ' (للقراءات ذات الاتجاه العام)، ومعه خريطة خطأ التقدير ' + f('σ') + '؛ و<b>IDW</b>: ' + f('Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²') + ' لأقرب 12 نقطة. ' +
         '<b>التحقق المتقاطع</b> يترك كل قراءة ويقدّرها من البقية، ثم يقارن متوسط الخطأ RMSE للطريقتين ويعرض الأدق، ويمكنك التبديل بينهما.</p>' +
       '<p><b>للمياه</b>: ' + f('TWI = ln(a ÷ tan β)') + ' مؤشر الرطوبة الطبوغرافي من نموذج الارتفاع (أين يتجمع الجريان السطحي)، و' + f('MNDWI = (B3 − B11) ÷ (B3 + B11)') + ' من Sentinel-2 للماء المكشوف على السطح. كلاهما يصف السطح، ولا يرى المياه الجوفية؛ لمعرفة ما تحت الأرض تحتاج قراءات ميدانية (سبر كهربائي أو آبار) تحوّلها هنا إلى خرائط.</p>' +
+      '<p><b>عمق المنخفضات المغلقة</b> (لمربع 300 م فأكبر): يُملأ نموذج الارتفاع من حواف المربع بالفيضان ذي الأولوية حتى لا تبقى حفرة يحتبس فيها الماء، ثم ' + f('D = F − z') + ' عمق كل نقطة تحت منسوب الماء F. يبقى من المنخفضات ما يزيد عمقه على 2 م في هكتار على الأقل (العتبتان نفسهما في طبقة «المنخفضات» بالتحليل الجيولوجي)، وتُعرض مساحة الوعاء كله وأعمق نقطة فيه. قد يكون المنخفض حفرة انهدام فوق فراغ انهار، أو فوهة أو سبخة أو مقلعاً أو خطأً في النموذج. هذا عمق الحفرة على السطح، لا عمق فراغ تحت الأرض.</p>' +
       '<h4>الطبقات الست</h4>' + SF_SIX.map((m, i) => '<p><b>' + (i + 1) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
       '<p>درجة الشذوذ في الطبقات 1 و5 و6: ' + f('Z = (V − μ_local) ÷ σ_local') + '، حيث ' + f('μ_local') + ' متوسط نافذة عرضها نحو خُمس الضلع، و' + f('σ_local') + ' الانحراف النموذجي للفروق المحلية (بعد طرح الميل العام) حتى لا يُخفي المعلَم الكبير نفسه. لتغيّر الرادار والمؤشر المركب تُحسب على كامل المربع ' + f('Z_Δ = (Δ − μ_Δ) ÷ σ_Δ') + ' كما في معادلة الفرق الزمني. البارز ما تجاوز ' + f('|Z| ≥ 2') + '.</p>' +
       '<h4>خرائط Surfer</h4>' + SF_LAYERS.map((m, i) => '<p><b>' + (i + 7) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
@@ -5287,7 +5312,7 @@
       '<li>زر السهم في رأس اللوحة يصغّرها لترى الخريطة كاملة، وزر العين يخفي الطبقة مؤقتاً.</li>' +
       '<li>في الاستوديو: «ارسم حقلاً» لتحصر الإحصاءات والسلسلة الزمنية والمناطق داخل حدود أرضك، و«فيلم زمني» يصنع GIF متحركاً للتغيّر عبر الأشهر، و«ثلاثي الأبعاد» يضع الطبقة فوق التضاريس.</li>' +
       '<li>أداة <b>القياس</b> تحسب المسافة والمساحة بالمتر المربع والدونم والهكتار.</li>' +
-      '<li>«تحليل Surfer» من 500 م² إلى 5 كم: ست طبقات بأسلوب Satellite Map Analyzer وست خرائط Surfer لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو TWI أو NDVI وNDWI وMNDWI وBSI أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك من ملف CSV بالكريغنغ أو IDW.</li>' +
+      '<li>«تحليل Surfer» من 500 م² إلى 5 كم: ست طبقات بأسلوب Satellite Map Analyzer وست خرائط Surfer لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو TWI أو عمق المنخفضات المغلقة أو NDVI وNDWI وMNDWI وBSI أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك من ملف CSV بالكريغنغ أو IDW.</li>' +
       '<li>«حوض التصريف وحصاد المياه» من قائمة أي نقطة: حدود الحوض والمجاري وزمن التركيز والجريان لمطرة تختارها، وجدول سد عند المصب بسعة البحيرة وحجم الردم.</li>' +
       '<li>صدّر النتائج بصيغة KMZ لـ Google Earth، أو XYZ لـ Surfer وGlobal Mapper.</li></ol>' +
       '<div class="honest"><b>بصراحة:</b> صور الأقمار الصناعية ترى سطح الأرض فقط: النبات والتربة والخطوط والتضاريس. لا ترى ما تحت التراب، ولا يوجد تطبيق هاتف يكشف الذهب أو الآثار المدفونة. والتنقيب عن الآثار دون ترخيص مخالف للقانون في سوريا ومعظم الدول.</div>' +

@@ -1327,8 +1327,32 @@
       comps.push({ id: comps.length, cells, depth: maxD, area: cells.length * cs * cs, x: deep % N + 0.5, y: ((deep / N) | 0) + 0.5, keep: cells.length * cs * cs >= minArea });
     }
     const kept = comps.filter(c => c.keep).sort((a, b) => b.depth - a.depth);
+    // القبول باللبّ (≥ minDepth على هكتار) يتجاهل حفر الضجيج الضيقة، أما المساحة والعمق المعروضان فللوعاء كله: كل خلية
+    // أعمق من rim متصلة باللبّ. وإن تشارك منخفضان وعاءً واحداً فلكلٍّ ما ينحدر إليه الماء (أشد انحدار D8 من الأدنى إلى
+    // الأعلى)، وما ينحدر إلى حفرة غير مقبولة يُلحق بأقرب جار (بحث بالعرض)
+    const rim = Math.min(0.25, minDepth / 2), own = new Int32Array(N * N).fill(-1), inB = new Uint8Array(N * N), bowl = [];
+    const zAt = k => Eext[(((k / N) | 0) + off) * M + (k % N) + off], nb = (c, f) => {
+      const cx = c % N, cy = (c / N) | 0;
+      for (const [dx, dy] of D8) { const nx = cx + dx, ny = cy + dy; if (nx >= 0 && ny >= 0 && nx < N && ny < N) f(ny * N + nx, dx && dy ? Math.SQRT2 : 1); }
+    };
+    kept.forEach((c, i) => { c.n = 0; c.edge = false; for (const k of c.cells) { own[k] = i; inB[k] = 1; bowl.push(k); } });
+    for (let i = 0; i < bowl.length; i++) nb(bowl[i], k => { if (!inB[k] && d[k] > rim) { inB[k] = 1; bowl.push(k); } });
+    const byZ = bowl.filter(k => own[k] < 0).sort((a, b) => zAt(a) - zAt(b));
+    for (const c of byZ) {
+      let best = -1, bs = 0;
+      nb(c, (k, L) => { const s = (zAt(c) - zAt(k)) / L; if (inB[k] && s > bs) { bs = s; best = k; } });
+      if (best >= 0 && own[best] >= 0) own[c] = own[best];
+    }
+    const left = bowl.filter(k => own[k] >= 0);
+    for (let i = 0; i < left.length; i++) nb(left[i], k => { if (inB[k] && own[k] < 0) { own[k] = own[left[i]]; left.push(k); } });
     const dk = new Float32Array(N * N);
-    for (const c of kept) for (const k of c.cells) dk[k] = d[k];
+    for (const k of bowl) {
+      const o = kept[own[k]], cx = k % N, cy = (k / N) | 0;
+      o.n++; dk[k] = d[k];
+      // edge: الوعاء يبلغ حافة المربع فقد يمتد خارجه، فمساحته (وعمقه إن لم تُوسَّع الشبكة) حد أدنى
+      if (cx <= 1 || cy <= 1 || cx >= N - 2 || cy >= N - 2) o.edge = true;
+    }
+    for (const c of kept) c.area = c.n * cs * cs;
     const Ein = crop(Eext, M, off, N), { shade } = terrainDerivatives(Ein, N, cs), out = new Uint8ClampedArray(N * N * 4);
     const maxD = kept.length ? kept[0].depth : minDepth;
     for (let p = 0, i = 0; p < N * N; p++, i += 4) {
@@ -1340,7 +1364,7 @@
       }
     }
     return {
-      w: N, h: N, data: out, segs: isolines(dk, N, [minDepth * 0.999]),
+      w: N, h: N, data: out, segs: isolines(dk, N, [minDepth * 0.999]), depth: dk,
       comps: kept.map(({ cells, ...c }) => c),
       stats: { count: kept.length, maxDepth: kept.length ? kept[0].depth : 0, area: kept.reduce((s, c) => s + c.area, 0) }
     };

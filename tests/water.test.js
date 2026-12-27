@@ -228,3 +228,46 @@ test('طبقة الجريان: فرق الارتفاع وأدنى منسوب د�
   assert.ok(Math.abs(st.relief - 3.41) < 1e-4, st.relief);
   assert.equal(st.outlet.x, 0.5, 'المصب على الحافة الغربية المنخفضة');
 });
+
+test('المنخفضات المغلقة: وعاء مكافئ يطابق العمق والمساحة التحليليين، والسطح المائل بلا منخفضات', () => {
+  // وعاء z = 100 − d0·(1 − r²/R²) في سطح مستوٍ: المنسوب 100، والوعاء المعروض حيث العمق > 0.25 م أي r < R·√(1 − 0.25/d0)
+  const G = 101, h = 5, R = 30, d0 = 6, bowl = (x, y) => { const r2 = ((x - 50) ** 2 + (y - 50) ** 2) / (R * R); return r2 < 1 ? d0 * (1 - r2) : 0; };
+  const r = NC.depressions(grid(G, (x, y) => 100 - bowl(x, y)), G, 0, G, h, 2, 10000);
+  assert.equal(r.comps.length, 1);
+  const c = r.comps[0], A = Math.PI * (R * h) ** 2 * (1 - 0.25 / d0);
+  assert.ok(Math.abs(c.depth - d0) < 1e-4 && c.x === 50.5 && c.y === 50.5, 'أعمق نقطة في المركز');
+  assert.ok(rel(c.area, A) < 0.03, 'المساحة ' + c.area + ' ≈ ' + A.toFixed(0));
+  assert.equal(c.edge, false);
+  let worst = 0;
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    const want = bowl(x, y) > 0.25 ? bowl(x, y) : 0;
+    worst = Math.max(worst, Math.abs(r.depth[y * G + x] - want));
+  }
+  assert.ok(worst < 1e-4, 'شبكة العمق تساوي عمق الوعاء نفسه، وصفر خارجه: ' + worst);
+  const t = NC.depressions(grid(G, (x, y) => 0.5 * x + 0.2 * y), G, 0, G, h, 2, 10000);
+  assert.equal(t.comps.length, 0);
+  assert.ok(t.depth.every(v => v === 0));
+});
+
+test('المنخفضات المغلقة: تُترك الضحلة والضيقة (ضجيج نموذج الارتفاع)، ويُعلَّم الوعاء البالغ حافة المربع', () => {
+  const G = 101, h = 10, pit = (cx, cy, R, d0) => (x, y) => { const r2 = ((x - cx) ** 2 + (y - cy) ** 2) / (R * R); return r2 < 1 ? d0 * (1 - r2) : 0; };
+  // عميق واسع (يُقبل)، وضحل عمقه 1.5 م، وضيق عمقه 8 م لكن لبّه (≥ 2 م) أقل من هكتار، ووعاء يبلغ العمود 1 قرب الحافة
+  const a = pit(30, 50, 10, 6), b = pit(70, 50, 10, 1.5), n = pit(50, 20, 3, 8), e = pit(10, 85, 10, 6);
+  const r = NC.depressions(grid(G, (x, y) => 100 - a(x, y) - b(x, y) - n(x, y) - e(x, y)), G, 0, G, h, 2, 10000);
+  assert.deepEqual(r.comps.map(c => [c.x, c.y, c.edge]), [[30.5, 50.5, false], [10.5, 85.5, true]]);
+  assert.ok(r.depth[50 * G + 70] === 0 && r.depth[20 * G + 50] === 0, 'الضحل والضيق ليسا في شبكة العمق');
+});
+
+test('المنخفضات المغلقة: حفرتان في وعاء ضحل واحد تبقيان منفصلتين وتتقاسمان مساحة الوعاء', () => {
+  const G = 101, h = 10, cone = (cx, cy, R, d0) => (x, y) => { const r2 = ((x - cx) ** 2 + (y - cy) ** 2) / (R * R); return r2 < 1 ? d0 * (1 - r2) : 0; };
+  const basin = cone(50, 50, 40, 1), p1 = cone(35, 50, 8, 5), p2 = cone(65, 50, 8, 4), D = (x, y) => basin(x, y) + p1(x, y) + p2(x, y);
+  const r = NC.depressions(grid(G, (x, y) => 100 - D(x, y)), G, 0, G, h, 2, 10000);
+  assert.equal(r.comps.length, 2);
+  const [c1, c2] = r.comps;
+  assert.ok(c1.x === 35.5 && c2.x === 65.5 && c1.depth > c2.depth, 'الأعمق أولاً');
+  assert.ok(Math.abs(c1.depth - D(35, 50)) < 1e-4 && Math.abs(c2.depth - D(65, 50)) < 1e-4);
+  let cells = 0;
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) if (D(x, y) > 0.25) cells++;
+  assert.ok(Math.abs(c1.area + c2.area - cells * h * h) < 1e-6, 'مجموع المساحتين = الوعاء كله');
+  assert.ok(Math.abs(c1.area - c2.area) < 0.05 * c1.area, 'الوعاء متناظر، فيُقسم بينهما عند خط تقسيم المياه بالتساوي تقريباً: ' + c1.area + ' و' + c2.area);
+});
