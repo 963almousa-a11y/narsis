@@ -2867,20 +2867,32 @@
     dvv: { name: 'تغيّر الرادار Δσ⁰ VV', grp: 's1', unit: 'dB', title: 'Δσ⁰ VV (dB)', hi: 'ارتداد ازداد', lo: 'ارتداد نقص', dec: 1, clip: 1, minThr: 0.3, minSide: 200, scan: 'مسح التغيّر',
       f: 'Δσ⁰(dB) = σ⁰(t₂) − σ⁰(t₁) من المسار نفسه', zg: 1,
       note: 'الموجب: خشونة جديدة أو حفر وركام أو بناء. السالب: تسوية أو رطوبة أو ماء. الفرق بين تاريخين على السطح فقط.' },
+    spec: { name: 'التباين الطيفي Ĩ_spec', grp: 's2', unit: '', title: 'التباين الطيفي Ĩ_spec (0 إلى 1)', hi: 'تباين أعلى', lo: 'تباين أقل', dec: 2, clip: 0, minThr: 0.01, minSide: 200, scan: 'المسح الطيفي',
+      f: 'Ĩ_spec = min(|NDVI − μ_NDVI| + |NDWI − μ_NDWI|, 1)', zg: 1,
+      note: 'كم يختلف النبات والرطوبة في كل نقطة عن متوسط المربع: بقعة جرداء في حقل أخضر، أو خضراء في أرض جرداء، تظهر عالية. الصورة الثانية من صور المؤشر المركب الست.' },
+    agree: { name: 'التوافق بين المصادر M', grp: 'mix', unit: '', title: 'التوافق بين المصادر M (0 إلى 1)', hi: 'توافق أعلى', lo: 'توافق أقل', dec: 2, clip: 0, minThr: 0.02, scan: 'المسح المركب',
+      f: 'M = (Ĩ_sar^w_sar · Ĩ_spec^w_spec · Ĩ_topo^w_topo)^(1 ÷ Σw)', zg: 1,
+      note: 'متوسط هندسي موزون: يرتفع فقط حيث تكون المصادر كلها شاذة معاً، ويهبط إن كان أحدها عادياً، فيقل الإنذار الكاذب من مصدر واحد. لا يدل على شيء مدفون.' },
+    conf: { name: 'قناع الثقة W_conf', grp: 'dem', unit: '', title: 'قناع الثقة W_conf (0 إلى 1)', hi: 'ثقة أعلى', lo: 'ثقة أقل', dec: 2, clip: 0, minThr: 0.01, minSide: 150, scan: 'المسح الطبوغرافي',
+      f: 'W_conf = exp(−θ² ÷ (2·18²))', src: 'θ الانحدار بالدرجات من نموذج الارتفاع (نحو 30 م)',
+      note: 'يخفّض المؤشر المركب على المنحدرات الشديدة، لأن صورة الرادار تتشوه فيها بالتراكب والظل ويضعف فيها نموذج الارتفاع: الوزن 0.86 عند 10°، و0.61 عند 18°، و0.25 عند 30°.' },
     mix: { name: 'مؤشر الأولوية المركب', grp: 'mix', unit: '', title: 'مؤشر الأولوية P (0 إلى 1)', hi: 'أولوية أعلى', lo: 'أولوية أقل', dec: 2, clip: 0, minThr: 0.02, scan: 'المسح المركب',
-      f: 'P = (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo) ÷ Σw', zg: 1,
-      note: 'المؤشر يجمع تبايناً سطحياً من مصادر مختلفة: ارتفاعه يعني أن المكان يختلف عن محيطه أو تغيّر في أكثر من قياس، ولا يدل على شيء مدفون.' },
+      f: 'P = W_conf · (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo + w_agree·M) ÷ Σw', zg: 1,
+      note: 'المؤشر يجمع تبايناً سطحياً من مصادر مختلفة، ويزيد حيث تتفق، ويقل على المنحدرات الشديدة: ارتفاعه يعني أن المكان يختلف عن محيطه أو تغيّر في أكثر من قياس، ولا يدل على شيء مدفون.' },
     pts: { name: 'قراءاتي الميدانية', grp: 'pts', unit: '', title: 'القراءات الميدانية', hi: 'أعلى', lo: 'أقل', dec: 2, clip: 0, minThr: 0, scan: 'مسح القراءات',
       f: 'Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²', note: 'القيم بين النقاط تقدير (كريغنغ أو IDW) وليست قياساً. الخرائط تصف قراءاتك كما هي، وأماكن القراءات المتباعدة أقل ثقة (انظر خريطة خطأ الكريغنغ σ).' },
     pse: { name: 'خطأ تقدير الكريغنغ σ', grp: 'pts', unit: '', title: 'σ الكريغنغ (بوحدة القراءات)', hi: 'تقدير أقل ثقة', lo: 'تقدير أوثق', dec: 2, clip: 0, minThr: 0, scan: 'مسح القراءات',
       f: 'σ² = Σ λᵢ·γ(dᵢ₀) + μ', note: 'σ الانحراف المعياري المتوقع لخطأ التقدير بحسب نموذج المتغير وتوزيع قراءاتك: صفر عند كل قراءة ويكبر بالابتعاد عنها. حيث يكبر σ تحتاج الخريطة قراءات إضافية قبل الاعتماد عليها.' }
   };
-  const SF_GROUPS = [['صورة القمر', ['img']], ['نموذج الارتفاع', ['dem', 'slope', 'tpi', 'twi', 'sink']], ['Sentinel-2 (الطيف)', ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron']],
-    ['Sentinel-1 (الرادار)', ['vv', 'vh', 'pr', 'dvv']], ['الدمج والقراءات', ['mix', 'pts', 'pse']]];
-  const SF_S2 = ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron'], SF_S1 = ['vv', 'vh', 'pr', 'dvv'], SF_DEMV = ['dem', 'slope', 'tpi', 'twi', 'sink'], SF_PTS = ['pts', 'pse'];
-  const SF_W0 = { sar: 40, spec: 35, topo: 25 }, SF_WN = { sar: 'تغيّر الرادار', spec: 'الطيف NDVI/NDWI', topo: 'التضاريس TPI' };
+  const SF_GROUPS = [['صورة القمر', ['img']], ['نموذج الارتفاع', ['dem', 'slope', 'tpi', 'twi', 'sink', 'conf']], ['Sentinel-2 (الطيف)', ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron', 'spec']],
+    ['Sentinel-1 (الرادار)', ['vv', 'vh', 'pr', 'dvv']], ['الدمج والقراءات', ['agree', 'mix', 'pts', 'pse']]];
+  const SF_S2 = ['ndvi', 'ndwi', 'mndwi', 'bsi', 'clay', 'iron'], SF_S1 = ['vv', 'vh', 'pr', 'dvv'], SF_DEMV = ['dem', 'slope', 'tpi', 'twi', 'sink', 'conf'], SF_PTS = ['pts', 'pse'];
+  // أوزان المؤشر المركب: الافتراضية «متوازن»، والأنماط الخمسة كما في siteMode بسكربت Earth Engine للطبقات الست
+  const SF_W0 = { sar: 30, spec: 25, topo: 25, agree: 20 }, SF_WN = { sar: 'تغيّر الرادار', spec: 'الطيف NDVI/NDWI', topo: 'التضاريس TPI', agree: 'التوافق M' };
+  const SF_WK = ['sar', 'spec', 'topo', 'agree'], SF_WP = [['متوازن', 30, 25, 25, 20], ['زراعي', 25, 40, 15, 20], ['جاف صخري', 35, 15, 30, 20], ['طبوغرافي', 25, 20, 35, 20], ['التغيّر', 40, 25, 15, 20]];
+  const SF_MIXV = ['spec', 'agree', 'mix'];
   const SF_SARM = [1, 3, 6, 12];
-  const sfWait = (S, v) => (SF_VARS[v].grp === 's2' || v === 'mix') && S.s2wait || (SF_VARS[v].grp === 's1' || v === 'mix') && S.s1wait;
+  const sfWait = (S, v) => { const g = SF_VARS[v].grp; return (g === 's2' || g === 'mix') && S.s2wait || (g === 's1' || g === 'mix') && S.s1wait; };
   const SF_VIEWS = [{ az: 225, l: 'الجنوب الغربي' }, { az: 315, l: 'الشمال الغربي' }, { az: 45, l: 'الشمال الشرقي' }, { az: 135, l: 'الجنوب الشرقي' }];
   const SF_FONT = '"IBM Plex Sans Arabic", system-ui, sans-serif', SF_W = 1400, SF_MF = 1000;
   const sfDec = iv => { let d = 0; while (d < 6 && Math.abs(iv * 10 ** d - Math.round(iv * 10 ** d)) > 1e-6) d++; return d; };
@@ -2934,7 +2946,7 @@
     S.fail.pts = S.fail.pse = 'استورد ملف قراءاتك من زر «قراءاتي CSV».';
     S.s2wait = S.s1wait = wantSat;
     // عند وصول صور Sentinel في الخلفية يُعاد حساب المؤشر المركب، ويُعاد بناؤه إن كان معروضاً
-    const after = () => { if (A !== an) return; sfMixUpdate(an, S.v === 'mix' && !!S.a); if (an.mode === 'surfer' && panelMode === 'analysis') renderAnalysisPanel(); };
+    const after = () => { if (A !== an) return; sfMixUpdate(an, SF_MIXV.includes(S.v) && !!S.a); if (an.mode === 'surfer' && panelMode === 'analysis') renderAnalysisPanel(); };
     const s2p = wantSat ? sfLoadS2(an).catch(e => { if (A === an) for (const k of SF_S2) S.fail[k] = 'تعذّر تحميل Sentinel-2: ' + why(e); }).then(() => { S.s2wait = false; after(); }) : null;
     const s1p = wantSat ? sfLoadS1(an).catch(e => { if (A === an) for (const k of SF_S1) S.fail[k] = 'تعذّر تحميل رادار Sentinel-1: ' + why(e); }).then(() => { S.s1wait = false; after(); }) : null;
     const [ri, rd] = await Promise.allSettled([loadImagery(q.center, side * 1.1), wantDem ? sfLoadDEM(q) : Promise.resolve(null)]);
@@ -2949,6 +2961,7 @@
         const Z = rd.value;
         S.Z.dem = Z;
         S.Z.slope = NC.terrainDerivatives(Z, q.G, q.h).slope;
+        S.Z.conf = NC.confMask(S.Z.slope, 18);
         S.Z.tpi = NC.tpiGrid(Z, q.G, Math.max(2, Math.round(150 / q.h)));
         S.Z.twi = NC.twiGrid(Z, q.G, q.h);
         if (side >= SF_VARS.sink.minSide) {
@@ -3058,7 +3071,7 @@
     S.sarM = m; store.set('sfSarM', m);
     for (const k of SF_S1) delete S.Z[k];
     S.s1wait = true;
-    if (SF_VARS[S.v].grp === 's1' || S.v === 'mix') S.ready = false;
+    if (SF_VARS[S.v].grp === 's1' || SF_VARS[S.v].grp === 'mix') S.ready = false;
     renderAnalysisPanel();
     try { await sfLoadS1(an); } catch (e) { if (A === an) for (const k of SF_S1) S.fail[k] = 'تعذّر تحميل رادار Sentinel-1: ' + ((e && e.message) || 'خطأ في الاتصال'); }
     if (A !== an) return;
@@ -3066,19 +3079,22 @@
     const prev = S.v;
     sfMixUpdate(an);
     if (!S.Z[S.v]) S.v = ['dem', 'img'].find(k => S.Z[k]) || 'img';
-    if (S.v !== prev || SF_VARS[S.v].grp === 's1' || S.v === 'mix') sfBuild(); else renderAnalysisPanel();
+    if (S.v !== prev || SF_VARS[S.v].grp === 's1' || SF_VARS[S.v].grp === 'mix') sfBuild(); else renderAnalysisPanel();
   }
-  // مؤشر الأولوية المركب: SAR الزمني |Z_Δ| حتى 3.5، والطيف min(|NDVI − 0.25| + |NDWI|، 1)، والتضاريس |TPI| حتى 15 م
+  // المؤشر المركب وصوره: تغيّر الرادار |Z_Δ| حتى 3.5، والتباين الطيفي عن متوسط المربع، وTPI حتى 15 م، والتوافق M، ثم P مضروباً في قناع الثقة
   function sfMixUpdate(an, rebuild) {
     const S = an.sf, n = an.sq.G * an.sq.G, parts = [], used = [];
     if (S.Z.dvv) { parts.push({ I: NC.normAbs(NC.zGlobal(S.Z.dvv), 3.5), w: S.w.sar }); used.push('sar'); }
-    if (S.Z.ndvi && S.Z.ndwi) { parts.push({ I: NC.specContrast(S.Z.ndvi, S.Z.ndwi), w: S.w.spec }); used.push('spec'); }
+    if (S.Z.ndvi && S.Z.ndwi) { S.Z.spec = NC.specContrast(S.Z.ndvi, S.Z.ndwi); parts.push({ I: S.Z.spec, w: S.w.spec }); used.push('spec'); }
     if (S.Z.tpi) { parts.push({ I: NC.normAbs(S.Z.tpi, 15), w: S.w.topo }); used.push('topo'); }
     S.mixUsed = used;
-    if (used.length < 2) { delete S.Z.mix; S.fail.mix = 'المؤشر المركب يحتاج مصدرين على الأقل من: تغيّر الرادار، وNDVI/NDWI، وTPI (مربع 200 م أو أكبر).'; return; }
-    if (!parts.some(p => p.w > 0)) { toast('اجعل وزناً واحداً على الأقل أكبر من صفر.'); return; }
-    S.Z.mix = NC.compositeIndex(parts, n); delete S.fail.mix;
-    if (rebuild && S.v === 'mix') sfBuild();
+    if (used.length < 2) { delete S.Z.mix; delete S.Z.agree; S.fail.mix = S.fail.agree = 'المؤشر المركب يحتاج مصدرين على الأقل من: تغيّر الرادار، وNDVI/NDWI، وTPI (مربع 200 م أو أكبر).'; return; }
+    if (!parts.some(p => p.w > 0)) { toast('اجعل وزن الرادار أو الطيف أو التضاريس أكبر من صفر.'); return; }
+    S.Z.agree = NC.agreement(parts, n);
+    const P = NC.compositeIndex(parts.concat({ I: S.Z.agree, w: S.w.agree }), n);
+    if (S.Z.conf) for (let i = 0; i < n; i++) P[i] *= S.Z.conf[i];
+    S.Z.mix = P; delete S.fail.mix; delete S.fail.agree;
+    if (rebuild && SF_MIXV.includes(S.v)) sfBuild();
   }
   // ملف قراءات ميدانية → نقاط بإحداثيات الشبكة → شبكة كريغنغ أو IDW (الأدق في التحقق المتقاطع)
   async function sfImportFile(file) {
@@ -3451,7 +3467,11 @@
     if (V.grp === 's2' && S.s2) return [V.f, 'Sentinel-2 L2A (' + S.s2.platform + ') بتاريخ ' + d(S.s2.date) + ' · انعكاسية سطحية ρ = DN × scale + offset · دقة 10 إلى 20 م'];
     if (V.grp === 's1' && S.s1) return [V.f, 'Sentinel-1 IW GRD (' + S.s1.plat + ') مسار ' + dirText(S.s1.dir) + ' ' + S.s1.orbit + ' · t₂ ' + d(S.s1.t2) + (S.s1.t1 ? ' · t₁ ' + d(S.s1.t1) : '') + ' · دقة نحو 10 م'];
     // سطر الأوزان العربي منفصل عن سطر المعادلات اللاتيني حتى لا يختلط ترتيب الاتجاهين
-    if (S.v === 'mix') return [V.f, 'الأوزان: ' + (S.mixUsed || []).map(k => SF_WN[k] + ' ' + sfIso(String(S.w[k]))).join('، '), 'Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5     Ĩ_spec = min(|NDVI − 0.25| + |NDWI|, 1)     Ĩ_topo = min(|TPI|, 15) ÷ 15'];
+    if (V.grp === 'mix') {
+      const P = S.v === 'mix', ks = (S.mixUsed || []).concat(P ? ['agree'] : []);
+      return [V.f, 'الأوزان: ' + ks.map(k => SF_WN[k] + ' ' + sfIso(String(S.w[k]))).join('، ') + (P && !S.Z.conf ? ' · بلا قناع ثقة (تعذّر الانحدار)' : ''),
+        'Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5     Ĩ_spec = min(|NDVI − μ| + |NDWI − μ|, 1)     Ĩ_topo = min(|TPI|, 15) ÷ 15'].concat(P ? ['M = (Π Ĩₖ^wₖ)^(1 ÷ Σwₖ)     W_conf = exp(−θ² ÷ (2·18²))'] : []);
+    }
     if (SF_PTS.includes(S.v) && S.ptsInfo) {
       const src = 'من ' + S.ptsInfo.n + ' قراءة في الملف ' + S.ptsInfo.name;
       if (S.v === 'pse' || S.ptsMethod === 'krig') return [sfFormula(an), src + ' · كريغنغ عادي لأقرب 16 قراءة', sfVgmLine(an)];
@@ -3693,7 +3713,9 @@
       '</select><button class="btn sm ghost" data-act="sfImport"' + (fail ? ' disabled' : '') + '>قراءاتي CSV</button></div>';
     let extra = '';
     if (!fail && (V.grp === 's1' || S.v === 'mix') && an.side >= 200) extra += '<div class="sfz"><label for="sfM">t₁</label><select id="sfM" data-input="sfSarM" aria-label="صورة الرادار الأقدم للمقارنة">' + SF_SARM.map(m => '<option value="' + m + '"' + (S.sarM === m ? ' selected' : '') + '>قبل ' + (m === 1 ? 'شهر' : m === 12 ? 'سنة' : m + ' أشهر') + '</option>').join('') + '</select><span class="muted">مقارنة الرادار</span></div>';
-    if (!fail && S.v === 'mix') extra += '<details class="sfw" open><summary>أوزان مؤشر الأولوية</summary>' + ['sar', 'spec', 'topo'].map(c => { const use = (S.mixUsed || []).includes(c); return '<div class="opac"><span>' + SF_WN[c] + '</span><input type="range" min="0" max="100" step="5" value="' + S.w[c] + '" data-input="sfW" data-v="' + c + '" aria-label="وزن ' + SF_WN[c] + '"' + (use ? '' : ' disabled') + '><span class="ltr">' + (use ? S.w[c] : '—') + '</span></div>'; }).join('') + '</details>';
+    if (!fail && V.grp === 'mix') extra += '<details class="sfw" open><summary>أوزان مؤشر الأولوية</summary><div class="seg tools n5" role="group" aria-label="نمط الموقع">' +
+      SF_WP.map((p, i) => { const on = SF_WK.every((c, j) => S.w[c] === p[j + 1]); return '<button data-act="sfPreset" data-i="' + i + '" aria-pressed="' + on + '"' + (on ? ' class="on"' : '') + '>' + p[0] + '</button>'; }).join('') + '</div>' +
+      SF_WK.map(c => { const use = c === 'agree' ? S.v === 'mix' : (S.mixUsed || []).includes(c); return '<div class="opac"><span>' + SF_WN[c] + '</span><input type="range" min="0" max="100" step="5" value="' + S.w[c] + '" data-input="sfW" data-v="' + c + '" aria-label="وزن ' + SF_WN[c] + '"' + (use ? '' : ' disabled') + '><span class="ltr">' + (use ? S.w[c] : '—') + '</span></div>'; }).join('') + '</details>';
     if (!fail && SF_PTS.includes(S.v) && S.krig) {
       const ck = S.krig.cv, ci = S.idw.cv, fe = x => '<span class="ltr">' + sfFmt(x, Math.min(6, S.ptsDec + 2)) + '</span>';
       extra += '<div class="seg src" role="radiogroup" aria-label="طريقة الاستيفاء">' + [['krig', 'كريغنغ'], ['idw', 'IDW']].map(([m, l]) => '<button data-act="sfMethod" data-m="' + m + '" class="' + (S.ptsMethod === m ? 'on' : '') + '" role="radio" aria-checked="' + (S.ptsMethod === m) + '"' + (S.v === 'pse' ? ' disabled' : '') + '>' + l + '</button>').join('') + '</div>' +
@@ -3796,6 +3818,14 @@
       for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const v = Z[j * G + i]; if (!(v > 0.65)) continue; const E = q.E0 + i * q.h, N = q.N1 - j * q.h, ll = NC.utmInverse(E, N, q.zone, q.south); hi.push(+E.toFixed(3) + ',' + +N.toFixed(3) + ',' + ll.lng.toFixed(7) + ',' + ll.lat.toFixed(7) + ',' + v.toFixed(3)); }
       files.push({ name: 'surfer/priority-above-0.65.csv', data: enc(hi.join('\n') + '\n') });
     }
+    if (SF_VARS[S.v].grp === 'mix') {
+      // الصور الست معاً كما في تصدير Earth Engine (exportStack): شبكة Surfer لكل صورة، وملف واحد بكل الأعمدة ومعها المدخلات
+      const six = ['dvv', 'spec', 'tpi', 'agree', 'conf', 'mix'], cols = six.concat('ndvi', 'ndwi', 'slope').filter(k => S.Z[k]), num = v => Number.isFinite(v) ? +v.toFixed(5) : '';
+      six.forEach((k, i) => { if (S.Z[k]) files.push({ name: 'six/' + (i + 1) + '-' + k + '.grd', data: enc(NC.surferGRD(S.Z[k], G, q.E0, q.E1, q.N0, q.N1)) }, { name: 'six/' + (i + 1) + '-' + k + '.prj', data: prj }); });
+      const st = ['easting,northing,' + cols.join(',')];
+      for (let j = G - 1; j >= 0; j--) for (let i = 0; i < G; i++) st.push(+(q.E0 + i * q.h).toFixed(3) + ',' + +(q.N1 - j * q.h).toFixed(3) + ',' + cols.map(k => num(S.Z[k][j * G + i])).join(','));
+      files.push({ name: 'six/six-layers.csv', data: enc(st.join('\n') + '\n') });
+    }
     if (SF_PTS.includes(S.v) && S.pts) files.push({ name: 'surfer/readings.csv', data: enc(['easting,northing,value'].concat(S.pts.map(p => p.E.toFixed(3) + ',' + p.N.toFixed(3) + ',' + p.v)).join('\n') + '\n') });
     const K = SF_PTS.includes(S.v) && S.krig, cvTxt = K && K.cv && S.idw.cv ? 'RMSE الكريغنغ ' + sfFmt(K.cv.rmse, zd + 2) + ' وIDW ' + sfFmt(S.idw.cv.rmse, zd + 2) : '';
     if (K) {
@@ -3832,6 +3862,7 @@
       'ملفات .prj: تعريف الإسقاط لبرامج GIS.',
       'surfer/points-' + tag + '.csv: كل العقد بالأعمدة easting,northing,lon,lat,z.',
       S.v === 'mix' ? 'surfer/priority-above-0.65.csv: العقد التي تجاوز فيها مؤشر الأولوية 0.65.' : '',
+      SF_VARS[S.v].grp === 'mix' ? 'six/: صور المؤشر المركب الست شبكات Surfer: 1 تغيّر الرادار Δσ⁰، 2 التباين الطيفي، 3 TPI، 4 التوافق M، 5 قناع الثقة W_conf، 6 مؤشر الأولوية P. وsix-layers.csv كل العقد بهذه الأعمدة ومعها NDVI وNDWI والانحدار.' : '',
       SF_PTS.includes(S.v) ? 'surfer/readings.csv: قراءاتك بإحداثيات UTM.' : '',
       K ? 'طريقة الشبكة: ' + (S.v === 'pse' ? 'خطأ الكريغنغ σ' : S.ptsMethod === 'krig' ? 'كريغنغ عادي لأقرب 16 قراءة' : 'IDW بالقوة 2 لأقرب 12 نقطة') + ' · ' + sfVgmLine(an).replace(/\u200e/g, '') : '',
       K ? 'surfer/variogram.csv: المتغير التجريبي (المسافة بالمتر، γ، عدد الأزواج) مع قيمة النموذج المطابَق عند كل مسافة.' : '',
@@ -3900,7 +3931,9 @@
         f('NDVI = (B8 − B4) ÷ (B8 + B4)') + '، ' + f('NDWI = (B8 − B11) ÷ (B8 + B11)') + '، ' + f('BSI = ((B11 + B4) − (B8 + B2)) ÷ ((B11 + B4) + (B8 + B2))') + '، الطين ' + f('B11 ÷ B12') + '، الحديد ' + f('B4 ÷ B2') + '.</p>' +
       '<p><b>Sentinel-1</b> (رادار، دقة نحو 10 م): ' + f('σ⁰(dB) = 10·log₁₀(σ⁰)') + ' بعد ترشيح Lee للضجيج المرقّط، ونسبة الاستقطاب ' + f('VH/VV = σ⁰VH − σ⁰VV') + ' بالديسيبل، والتغيّر الزمني ' + f('Δσ⁰ = σ⁰(t₂) − σ⁰(t₁)') +
         ' بين أحدث مرور ومرور من <b>المسار نفسه</b> قبل شهر أو 3 أو 6 أشهر أو سنة. الموجب خشونة جديدة أو حفر وركام أو بناء، والسالب تسوية أو رطوبة أو ماء.</p>' +
-      '<p><b>مؤشر الأولوية المركب</b>: ' + f('P = (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo) ÷ Σw') + ' حيث ' + f('Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5') + ' و' + f('Z_Δ = (Δσ⁰ − μ_Δ) ÷ σ_Δ') + '، و' + f('Ĩ_spec = min(|NDVI − 0.25| + |NDWI|, 1)') + '، و' + f('Ĩ_topo = min(|TPI|, 15) ÷ 15') + '. الأوزان الافتراضية 40 و35 و25 وتعدّلها من اللوحة. ملف ZIP يضم نقاط الأولوية فوق 0.65 جاهزة لـ Surfer.</p>' +
+      '<p><b>مؤشر الأولوية المركب وصوره الست</b>: (1) تغيّر الرادار ' + f('Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5') + ' و' + f('Z_Δ = (Δσ⁰ − μ_Δ) ÷ σ_Δ') + '، (2) التباين الطيفي ' + f('Ĩ_spec = min(|NDVI − μ_NDVI| + |NDWI − μ_NDWI|, 1)') + ' وμ متوسط المربع، (3) التضاريس ' + f('Ĩ_topo = min(|TPI|, 15) ÷ 15') +
+        '، (4) التوافق بين المصادر ' + f('M = (Ĩ_sar^w_sar · Ĩ_spec^w_spec · Ĩ_topo^w_topo)^(1 ÷ Σw)') + ' يرتفع فقط حيث تتفق المصادر كلها، (5) قناع الثقة ' + f('W_conf = exp(−θ² ÷ (2·18²))') + ' يخفّض المنحدرات الشديدة حيث يتشوه الرادار، (6) ' + f('P = W_conf · (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo + w_agree·M) ÷ Σw') + '. ' +
+        'أزرار نمط الموقع تضبط الأوزان (رادار، طيف، تضاريس، توافق): متوازن (30، 25، 25، 20) وهو الافتراضي، وزراعي (25، 40، 15، 20)، وجاف صخري (35، 15، 30، 20)، وطبوغرافي (25، 20، 35، 20)، والتغيّر (40، 25، 15، 20)، ثم تعدّلها بالأشرطة إن شئت. ملف ZIP يضم الصور الست شبكات Surfer وملفاً واحداً بكل أعمدتها، ونقاط الأولوية فوق 0.65.</p>' +
       '<p><b>قراءاتي الميدانية</b>: ملف CSV بأعمدة ' + f('lat,lon,value') + ' أو ' + f('easting,northing,value') + ' (UTM من نطاق المربع)، مثل قراءات مقاومية أو مغناطيسية أو مناسيب الماء في الآبار. تُحوَّل إلى شبكة بطريقتين: ' +
         '<b>الكريغنغ العادي</b> (الطريقة الافتراضية في Surfer): ' + f('Z = Σ λᵢ·zᵢ ، Σ λᵢ = 1') + ' بأوزان تُحسب من <b>المتغير</b> ' + f('γ(h) = Σ (zᵢ − zⱼ)² ÷ 2N(h)') + ' الذي يُطابَق آلياً بنموذج كروي أو أسي (أثر الكتلة c₀ والعتبة c والمدى a) أو خطي أو قوة ' + f('γ = c₀ + c·dᵖ') + ' (للقراءات ذات الاتجاه العام)، ومعه خريطة خطأ التقدير ' + f('σ') + '؛ و<b>IDW</b>: ' + f('Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²') + ' لأقرب 12 نقطة. ' +
         '<b>التحقق المتقاطع</b> يترك كل قراءة ويقدّرها من البقية، ثم يقارن متوسط الخطأ RMSE للطريقتين ويعرض الأدق، ويمكنك التبديل بينهما.</p>' +
@@ -5046,6 +5079,7 @@
       sfGrp: () => { const S = A.sf; sfShow(b.dataset.g === 'six' ? S.last.six : S.last.sf); },
       sfImport: () => $('#sfFile').click(),
       sfMethod: () => sfSetMethod(b.dataset.m),
+      sfPreset: () => { const S = A.sf; SF_WK.forEach((c, j) => { S.w[c] = SF_WP[+b.dataset.i][j + 1]; }); store.set('sfW2', S.w); sfMixUpdate(A, true); },
       sfView: () => sfViewer(A.cur),
       sfPng: () => sfPng(A.cur),
       sfAll, sfZip, sfKmz, sfHelp,

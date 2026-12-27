@@ -130,3 +130,37 @@ test('ملفات ZIP وKML وGeoTIFF وشبكة Surfer', async () => {
   const grd = NC.surferGRD(Float32Array.of(1, 2, 3, NaN), 2, 0, 10, 0, 10).split('\n');
   assert.deepEqual(grd.slice(0, 6), ['DSAA', '2 2', '0 10', '0 10', '1 3', '3 1.70141e+38']);
 });
+
+test('المؤشر المركب بصوره الست: التوافق M وقناع الثقة W_conf وP كما في معادلات الملف', () => {
+  const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, msg + ': ' + a + ' ≠ ' + b);
+  // ثلاث طبقات مطبّعة لأربع خلايا، والخلية الأخيرة بلا قيمة طيفية
+  const sar = Float32Array.of(0.8, 0, 0.5, 0.6), spec = Float32Array.of(0.5, 0.9, 0.5, NaN), topo = Float32Array.of(0.2, 0.9, 0.5, 0.3);
+  const w = { sar: 30, spec: 25, topo: 25, agree: 20 }, parts = [{ I: sar, w: w.sar }, { I: spec, w: w.spec }, { I: topo, w: w.topo }];
+  const M = NC.agreement(parts, 4);
+  near(M[0], Math.pow(0.8 ** 0.30 * 0.5 ** 0.25 * 0.2 ** 0.25, 1 / 0.80), 'متوسط هندسي موزون');
+  near(M[1], Math.pow(1e-3 ** 0.30 * 0.9 ** 0.25 * 0.9 ** 0.25, 1 / 0.80), 'الصفر يُرفع إلى 0.001 كما في السكربت');
+  near(M[2], 0.5, 'طبقات متساوية تعطي قيمتها');
+  near(M[3], Math.pow(0.6 ** 0.30 * 0.3 ** 0.25, 1 / 0.55), 'الطبقة الفارغة تُستبعد');
+  assert.ok(isNaN(NC.agreement([{ I: Float32Array.of(NaN), w: 1 }], 1)[0]), 'لا طبقة صالحة');
+  const W = NC.confMask(Float32Array.of(0, 10, 18, 30, NaN), 18);
+  [1, Math.exp(-100 / 648), Math.exp(-0.5), Math.exp(-900 / 648)].forEach((v, i) => near(W[i], v, 'W_conf عند العنصر ' + i));
+  assert.ok(isNaN(W[4]));
+  // P = W_conf · (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo + w_agree·M) ÷ Σw، بالطريق الذي يسلكه التطبيق
+  const slope = Float32Array.of(5, 0, 25, 12), Wc = NC.confMask(slope, 18);
+  const P = NC.compositeIndex(parts.concat({ I: M, w: w.agree }), 4).map((v, i) => v * Wc[i]);
+  for (let i = 0; i < 3; i++) near(P[i], Math.exp(-(slope[i] ** 2) / 648) * (0.30 * sar[i] + 0.25 * spec[i] + 0.25 * topo[i] + 0.20 * M[i]), 'P في الخلية ' + i);
+  near(P[3], Wc[3] * (30 * 0.6 + 25 * 0.3 + 20 * M[3]) / 75, 'P مع طبقة فارغة');
+  // الأنماط الخمسة في الملف مجموع أوزانها 1، فـ P بين 0 و1
+  for (const r of [[30, 25, 25, 20], [25, 40, 15, 20], [35, 15, 30, 20], [25, 20, 35, 20], [40, 25, 15, 20]]) assert.equal(r.reduce((a, b) => a + b), 100);
+});
+
+test('التباين الطيفي يُقاس من متوسط المربع لا من قيمتين ثابتتين', () => {
+  // حقل أخضر NDVI 0.6 فيه بقعة جرداء 0.15: البقعة هي الشاذة
+  const field = NC.specContrast(Float32Array.of(0.6, 0.6, 0.6, 0.15), Float32Array.of(0.1, 0.1, 0.1, -0.2));
+  const mv = (0.6 * 3 + 0.15) / 4, mw = (0.1 * 3 - 0.2) / 4;
+  assert.ok(Math.abs(field[3] - (Math.abs(0.15 - mv) + Math.abs(-0.2 - mw))) < 1e-6 && field[3] > 2 * field[0], 'البقعة الجرداء أعلى من الحقل');
+  // أرض جرداء NDVI 0.1 فيها بقعة خضراء 0.4: الخضراء هي الشاذة، وحد القيمة 1
+  const bare = NC.specContrast(Float32Array.of(0.1, 0.1, 0.1, 0.4, NaN), Float32Array.of(0, 0, 0, 0, 0));
+  assert.ok(bare[3] > 2 * bare[0] && isNaN(bare[4]));
+  assert.equal(NC.specContrast(Float32Array.of(-1, 1), Float32Array.of(-1, 1))[0], 1);
+});

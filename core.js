@@ -3084,10 +3084,29 @@
     const st = gridStats(A), sd = st.sd > 0 ? st.sd : 1;
     return Float32Array.from(A, v => isNaN(v) ? NaN : (v - st.mean) / sd);
   }
-  /** التباين الطيفي للمؤشر المركب: min(|NDVI − 0.25| + |NDWI|، 1) */
+  /** التباين الطيفي للمؤشر المركب: min(|NDVI − μ_NDVI| + |NDWI − μ_NDWI|، 1)، وμ متوسط المربع.
+   *  البعد عن قيمتين ثابتتين (0.25 و0) يقلب الشذوذ: بقعة جرداء في حقل أخضر كانت تأخذ قيمة أدنى من الحقل حولها */
   function specContrast(ndvi, ndwi) {
-    return Float32Array.from(ndvi, (v, i) => isNaN(v) || isNaN(ndwi[i]) ? NaN : Math.min(Math.abs(v - 0.25) + Math.abs(ndwi[i]), 1));
+    const a = gridStats(ndvi).mean, b = gridStats(ndwi).mean;
+    return Float32Array.from(ndvi, (v, i) => isNaN(v) || isNaN(ndwi[i]) ? NaN : Math.min(Math.abs(v - a) + Math.abs(ndwi[i] - b), 1));
   }
+  /** التوافق بين المصادر: M = (Π Ĩₖ^wₖ)^(1 ÷ Σ wₖ)، متوسط هندسي موزون لا يرتفع إلا إن ارتفعت الطبقات كلها معاً.
+   *  Ĩ أدناها 0.001 حتى لا يُؤخذ لوغاريتم الصفر، والطبقة الفارغة في خلية تُستبعد منها كما في compositeIndex */
+  function agreement(parts, n) {
+    const M = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      let s = 0, sw = 0;
+      for (const p of parts) {
+        const v = p.I[i];
+        if (!(p.w > 0) || isNaN(v)) continue;
+        s += p.w * Math.log(Math.max(v, 1e-3)); sw += p.w;
+      }
+      M[i] = sw > 0 ? Math.exp(s / sw) : NaN;
+    }
+    return M;
+  }
+  /** قناع الثقة بالانحدار: W = exp(−θ² ÷ 2σ²)، θ بالدرجات */
+  function confMask(slope, sigma) { return Float32Array.from(slope, t => isNaN(t) ? NaN : Math.exp(-t * t / (2 * sigma * sigma))); }
   /** درجة الشذوذ المعيارية المحلية: Z = (V − μ_local) ÷ σ_local. يُطرح المستوي العام أولاً، ثم μ_local متوسط نافذة مربعة
    *  نصف قطرها r عقدة، وσ_local الانحراف النموذجي للفروق المحلية (1.4826 × الوسيط المطلق للانحراف، وبحد أدنى minSd).
    *  القسمة على انحراف نافذة العقدة نفسها كانت ستجعل المعلَم الكبير يضخّم انحراف نافذته فيخفي نفسه، وتضخّم ضجيج السطح المتجانس */
@@ -3668,7 +3687,7 @@
     niceInterval, contourLevels, gaussBlur, bilinearAt, gridStats, planeFit, residualGrid, anomalyZones, hillshadeGrid, surferGRD, project3D, edgeNodes, resampleGrid,
     chainIsolines, utmSquare, gridAffine, utmWKT, surferSpacing, RAMP_SURFER, RAMP_RESID,
     tpiGrid, sobelGrid, quantileOf, bilinearNaN, fillGaps, S2_SURFER, S2_SURFER_KEYS, s2SurferIndices, rednessRGBA, anomalyMask, compositeIndex, idwGrid, parseXYZ,
-    normAbs, zGlobal, specContrast, localZ,
+    normAbs, zGlobal, specContrast, agreement, confMask, localZ,
     RAMP_SCAN, RAMP_HOT, RAMP_EDGE, ISO5, SF_GOLD, SF_EMERALD,
     S1_ASIG, S1_COMBOS, S1_INDICES, toDb, parseNpy, s1Sigma0, leeFilter, otsu, waterMap, seaMaskVH, floodChange, components, detectShips, darkSpots, nextPasses
   };
