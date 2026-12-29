@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.6';
+  const VERSION = '2.7';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -35,6 +35,7 @@
   const I = {
     locate: ico('<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
     layers: ico('<path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="m2 13 10 5 10-5"/>'),
+    time: ico('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>'),
     compass: ico('<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/>'),
     file: ico('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 14l2 2 4-4"/>'),
     ruler: ico('<path d="M3 17 17 3l4 4L7 21Z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/>'),
@@ -220,11 +221,14 @@
     '<button class="x" data-act="pMin" aria-expanded="' + !panelMin + '" aria-label="' + (panelMin ? 'إظهار اللوحة' : 'تصغير اللوحة لرؤية الخريطة') + '">' + (panelMin ? I.up : I.down) + '</button>';
   function layout() {
     const root = document.documentElement.style;
+    const below = $('#tools').offsetHeight + (panel.hidden ? 0 : panel.offsetHeight), tb = $('#timeBar');
     root.setProperty('--top', topH() + 'px');
-    root.setProperty('--bottom', ($('#tools').offsetHeight + (panel.hidden ? 0 : panel.offsetHeight)) + 'px');
+    root.setProperty('--tbB', below + 'px');
+    // أدوات الخريطة والرسائل ترتفع فوق الشريط الزمني حين يظهر
+    root.setProperty('--bottom', (below + (tb.hidden ? 0 : tb.offsetHeight + 8)) + 'px');
   }
   const ro = new ResizeObserver(layout);
-  ro.observe($('#top')); ro.observe(panel); ro.observe($('#tools'));
+  ro.observe($('#top')); ro.observe(panel); ro.observe($('#tools')); ro.observe($('#timeBar'));
   addEventListener('resize', layout);
   function hidePanel() { panel.hidden = true; panel.innerHTML = ''; panel.classList.remove('min'); panelMode = null; layout(); }
 
@@ -473,6 +477,7 @@
   /* ---------- الأزرار الجانبية ---------- */
   $('#fabLocate').innerHTML = I.locate;
   $('#fabBase').innerHTML = I.layers;
+  $('#fabTime').innerHTML = I.time;
   $('#fabCompass').innerHTML = I.compass;
   $('#fabKmz').innerHTML = I.file;
   function fabState() {
@@ -499,9 +504,210 @@
   $('#baseMenu').addEventListener('click', e => {
     const b = e.target.closest('[data-k]');
     if (!b) return;
+    if (TB.on) tbClose();
     setBase(b.dataset.k);
     $('#baseMenu').hidden = true;
   });
+
+  /* ---------- الصور عبر الزمن: أحدث مشاهد Sentinel-2 وأرشيف Esri Wayback، من الأحدث إلى الأقدم ---------- */
+  const WB_CFG = 'https://s3-us-west-2.amazonaws.com/config.maptiles.arcgis.com/waybackconfig.json';
+  const WB_MS = 'https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer';
+  const S2_TILE = id => PC_DATA + '/item/tiles/WebMercatorQuad/{z}/{x}/{y}@1x?collection=sentinel-2-l2a&item=' + encodeURIComponent(id) +
+    '&assets=visual&asset_bidx=visual%7C1%2C2%2C3&nodata=0&format=png';
+  const TB = { on: false, busy: 0, gen: 0, touched: false, stops: [], sig: '', i: 0, key: '', layer: null, next: null, rels: null, walks: new Map(), meta: new Map(),
+    wb: [], wbKey: '', wbSeq: 0, wbNote: '', s2: [], s2Key: '', s2Seq: 0, s2Note: '', mt: 0, it: 0 };
+  const tbD = d => '<span dir="ltr">' + d + '</span>';
+  // التغيّر يُفحص في بلاطة مركز الخريطة عند هذا التكبير: أصغر من 12 تصير البلاطة أكبر من مدينة وتتغيّر في كل إصدار تقريباً
+  const tbLevel = () => Math.max(12, Math.min(16, Math.round(map.getZoom())));
+  async function tbRels() {
+    if (TB.rels) return TB.rels;
+    // shortcut: رقم الأسبوع في الرابط يجدّد القائمة أسبوعياً، لأن عامل الخدمة يحفظ ردود amazonaws.com بلا انتهاء
+    const r = await fetchRetry(WB_CFG + '?w=' + Math.floor(Date.now() / 6048e5), 2, 20000);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const R = NC.wbReleases(await r.json());
+    if (!R.length) throw new Error('empty');
+    return (TB.rels = R);
+  }
+  async function tbWayback(c) {
+    const z = tbLevel(), p = NC.project(c.lat, c.lng, z), key = z + '/' + Math.floor(p.y / 256) + '/' + Math.floor(p.x / 256);
+    if (TB.wbKey === key) return;
+    TB.wbKey = key;
+    const my = ++TB.wbSeq, hit = TB.walks.get(key);
+    if (hit) { TB.wb = hit.list; TB.wbNote = hit.note; return; }
+    const R = await tbRels();
+    let failed = false, n = 0;
+    const list = await NC.wbChanges(R, async rel => {
+      if (my !== TB.wbSeq) return null;
+      try {
+        const r = await fetchRetry(WB_MS + '/tilemap/' + rel + '/' + key, 2, 15000);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const js = await r.json();
+        if (my === TB.wbSeq) { TB.wbNote = 'جارٍ فحص إصدارات Esri التي تغيّرت صورتها هنا: ' + (++n) + '…'; tbShow(); }
+        return js;
+      } catch (e) { failed = true; return null; }
+    });
+    if (my !== TB.wbSeq) return;
+    const res = !list.length && failed
+      ? { list: R, note: 'تعذّر فحص التغيّر في هذا الموضع (لم يردّ خادم Esri Wayback)، فتظهر كل الإصدارات (' + R.length + ') وكثير منها يكرر الصورة نفسها.' }
+      : { list, note: failed ? 'انقطع فحص الإصدارات قبل نهايته، فقد تنقص الإصدارات الأقدم.' : list.length ? '' : 'لا صور Esri عالية الدقة في هذا الموضع.' };
+    if (!failed) TB.walks.set(key, res);
+    TB.wb = res.list; TB.wbNote = res.note;
+  }
+  async function tbS2(c) {
+    const key = c.lat.toFixed(1) + ',' + c.lng.toFixed(1);
+    if (TB.s2Key === key) return;
+    TB.s2Key = key;
+    const my = ++TB.s2Seq, d = 0.005, now = new Date();
+    const url = PC_STAC + '?collections=sentinel-2-l2a&bbox=' + [c.lng - d, c.lat - d, c.lng + d, c.lat + d].map(v => v.toFixed(4)).join(',') +
+      '&datetime=' + encodeURIComponent(new Date(now - 365 * 864e5).toISOString().slice(0, 10) + 'T00:00:00Z/' + now.toISOString().slice(0, 19) + 'Z') +
+      '&limit=300&sortby=-datetime&filter-lang=cql2-text&filter=' + encodeURIComponent('eo:cloud_cover<20') +
+      '&fields=id,bbox,properties.datetime,properties.eo:cloud_cover,-assets,-links,-geometry';
+    let list = [], note = '';
+    try {
+      const r = await fetchRetry(url, 2, 20000);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      list = NC.s2Stops((await r.json()).features, 12);
+      if (!list.length) note = 'لا مشاهد Sentinel-2 صافية (غيومها أقل من 20%) هنا خلال السنة الماضية.';
+    } catch (e) {
+      note = 'تعذّر الوصول إلى أرشيف Sentinel-2 (Microsoft Planetary Computer)؛ قد يكون الاتصال ضعيفاً أو أن VPN يحجب الخادم.';
+      if (my === TB.s2Seq) TB.s2Key = '';
+    }
+    if (my !== TB.s2Seq) return;
+    TB.s2 = list; TB.s2Note = note;
+  }
+  /** يجمع المصدرين في شريط واحد من الأحدث إلى الأقدم، ويبقي الصورة المختارة أو أقرب تاريخ إليها */
+  function tbMerge() {
+    const cur = TB.stops[TB.i], S = [];
+    for (const g of TB.s2) S.push({ k: 's2:' + g.date, kind: 's2', date: g.date, g });
+    for (const r of TB.wb) S.push({ k: 'wb:' + r.rel, kind: 'wb', date: r.date, r });
+    // عند تساوي التاريخ يتقدّم Sentinel-2، لأن تاريخه تاريخ التقاط لا تاريخ نشر
+    S.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.kind === b.kind ? 0 : a.kind === 's2' ? -1 : 1));
+    // قبل أن يلمس المستخدم الشريط يبقى على الأحدث، وإن وصل أحد المصدرين قبل الآخر
+    let i = cur && TB.touched ? S.findIndex(x => x.k === cur.k) : 0;
+    if (i < 0) { const t = Date.parse(cur.date); i = 0; S.forEach((x, j) => { if (Math.abs(Date.parse(x.date) - t) < Math.abs(Date.parse(S[i].date) - t)) i = j; }); }
+    const sig = S.map(x => x.k).join();
+    TB.stops = S; TB.i = S.length ? i : 0;
+    if (sig === TB.sig) return false;
+    TB.sig = sig;
+    return true;
+  }
+  function tbRender() {
+    const n = TB.stops.length;
+    $('#timeBar').innerHTML = '<div class="r"><h4>الصور عبر الزمن</h4><span class="cnt" id="tbCnt"></span>' +
+      '<button class="x" data-tb="close" aria-label="إغلاق الشريط الزمني">' + I.close + '</button></div>' +
+      (n ? '<div class="r"><button class="st" data-tb="newer">أحدث</button>' +
+        '<input type="range" id="tbRange" min="0" max="' + (n - 1) + '" step="1" value="' + TB.i + '" aria-label="تاريخ الصورة، من الأحدث إلى الأقدم">' +
+        '<button class="st" data-tb="older">أقدم</button></div>' +
+        '<div class="ends"><span>الأحدث ' + tbD(TB.stops[0].date) + '</span><span>الأقدم ' + tbD(TB.stops[n - 1].date) + '</span></div>' : '') +
+      '<div class="in" id="tbInfo" aria-live="polite"></div>';
+    tbShow();
+  }
+  const tbName = x => (x.kind === 's2' ? 'Sentinel-2، التُقطت ' : 'Esri، إصدار ') + x.date;
+  const tbMetaUrl = x => { const c = map.getCenter(); return NC.wbMetaUrl(x.r.meta, Math.min(map.getZoom(), 19), +c.lat.toFixed(4), +c.lng.toFixed(4)); };
+  function tbInfo(x) {
+    const notes = [TB.s2Note, TB.wbNote].filter(Boolean).map(t => '<br><small>' + esc(t) + '</small>').join('');
+    if (!x) return (TB.busy > 0 ? '<div class="prog"><div class="spin"></div>جارٍ تحميل قائمة الصور…</div>' : 'لا صور متاحة لهذا الموضع.') + notes;
+    if (x.kind === 's2') return '<b>Sentinel-2</b> · التُقطت ' + tbD(x.date) + ' · دقة 10 م · غيوم المشهد ' + Math.round(x.g.cloud) + '%' +
+      '<br><small>أحدث صورة مجانية متاحة، لكنها أقل تفصيلاً بكثير من صور Esri، وتحميلها أبطأ (بضع ثوانٍ).' +
+      (map.getZoom() > 15 ? ' كل نقطة فيها مربع 10 × 10 م، فتظهر مربعات بهذا التقريب: صغّر الخريطة لتراها أوضح.' : '') + '</small>' + notes;
+    const m = TB.meta.get(tbMetaUrl(x));
+    const cap = m ? (m.date ? ' · التُقطت هنا ' + tbD(m.date) : '') + (m.res ? ' · دقة ' + +m.res.toFixed(2) + ' م' : '') + (m.provider ? ' · ' + esc(m.provider) : '')
+      : m === false ? ' · <small>تاريخ الالتقاط غير متاح</small>' : ' · <small>جارٍ قراءة تاريخ الالتقاط…</small>';
+    return '<b>Esri</b> · إصدار ' + tbD(x.date) + cap + '<br><small>تاريخ الإصدار هو تاريخ نشر Esri للصورة، وقد التُقطت قبله بأشهر أو سنوات.</small>' + notes;
+  }
+  function tbShow() {
+    if (!TB.on) return;
+    $('#timeBar').setAttribute('aria-busy', String(TB.busy > 0));
+    const n = TB.stops.length, x = TB.stops[TB.i], rg = $('#tbRange'), nb = $('#timeBar [data-tb="newer"]'), ob = $('#timeBar [data-tb="older"]');
+    if ($('#tbCnt')) $('#tbCnt').textContent = n ? (TB.i + 1) + ' من ' + n : '';
+    if (rg && x) { rg.value = TB.i; rg.setAttribute('aria-valuetext', tbName(x)); }
+    if (nb) nb.disabled = TB.i <= 0;
+    if (ob) ob.disabled = TB.i >= n - 1;
+    if ($('#tbInfo')) $('#tbInfo').innerHTML = tbInfo(x);
+  }
+  function tbLayer(x) {
+    if (x.kind === 'wb') return L.tileLayer(x.r.url, { maxNativeZoom: 19, maxZoom: 21, zIndex: 0, attribution: 'Esri Wayback، Maxar، Earthstar Geographics' });
+    const cr = 'Contains modified Copernicus Sentinel data ' + x.date.slice(0, 4), c = map.getCenter();
+    // المشهد الأقرب مركزه إلى مركز الخريطة يُرسم أخيراً فوق جاره، فلا يظهر خط التقاء المشهدين وسط ما تنظر إليه
+    const far = it => (Array.isArray(it.bbox) ? Math.hypot((it.bbox[0] + it.bbox[2]) / 2 - c.lng, (it.bbox[1] + it.bbox[3]) / 2 - c.lat) : 0);
+    // دقة Sentinel-2 عشرة أمتار تقابل التكبير 14: ما فوقه يكبّر البلاطة نفسها بدل طلب بلاطات أكثر من الخادم البطيء
+    return L.layerGroup(x.g.items.slice().sort((a, b) => far(b) - far(a)).map(it => L.tileLayer(S2_TILE(it.id), Object.assign({ maxNativeZoom: 14, maxZoom: 21, zIndex: 0, className: 's2px', attribution: cr },
+      Array.isArray(it.bbox) && it.bbox.length === 4 ? { bounds: L.latLngBounds([it.bbox[1], it.bbox[0]], [it.bbox[3], it.bbox[2]]) } : {}))));
+  }
+  /** يبدّل صورة الخريطة، ويبقي الصورة السابقة ظاهرة حتى تكتمل الجديدة كي لا تومض الخريطة فارغة */
+  function tbApply() {
+    const x = TB.stops[TB.i];
+    if (!TB.on || !x || TB.key === x.k) return;
+    TB.key = x.k;
+    if (TB.next) { map.removeLayer(TB.next); TB.next = null; }
+    const ly = tbLayer(x).addTo(map);
+    if (!TB.layer) { TB.layer = ly; return; }
+    TB.next = ly;
+    const done = () => { if (TB.next !== ly) return; clearTimeout(t); map.removeLayer(TB.layer); TB.layer = ly; TB.next = null; };
+    const t = setTimeout(done, 12000);
+    for (const l of ly.getLayers ? ly.getLayers() : [ly]) l.once('load', done);
+  }
+  async function tbMeta() {
+    const x = TB.stops[TB.i];
+    if (!TB.on || !x || x.kind !== 'wb') return;
+    const u = tbMetaUrl(x);
+    if (TB.meta.has(u)) return tbShow();
+    TB.meta.set(u, null);
+    tbShow();
+    try {
+      const r = await fetchRetry(u, 2, 15000);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      TB.meta.set(u, NC.wbMetaParse(await r.json()) || false);
+    } catch (e) { TB.meta.set(u, false); }
+    tbShow();
+  }
+  function tbUpdate() { if (!TB.on) return; if (tbMerge()) tbRender(); else tbShow(); tbApply(); tbMeta(); }
+  async function tbRefresh() {
+    if (!TB.on) return;
+    const c = map.getCenter(), g = TB.gen;
+    TB.busy++;
+    await Promise.all([
+      tbS2(c).then(tbUpdate),
+      tbWayback(c).catch(() => { TB.wbKey = ''; TB.wbNote = 'تعذّر تحميل قائمة إصدارات Esri Wayback؛ قد يكون الاتصال ضعيفاً أو أن VPN يحجب الخادم.'; }).then(tbUpdate)
+    ]);
+    if (g !== TB.gen) return;
+    TB.busy--;
+    tbShow();
+  }
+  function tbOpen() {
+    Object.assign(TB, { on: true, busy: 0, gen: TB.gen + 1, touched: false, stops: [], sig: '', i: 0, key: '', layer: BASES[base].layer, next: null, wb: [], wbKey: '', wbNote: '', s2: [], s2Key: '', s2Note: '' });
+    $('#timeBar').hidden = false;
+    $('#fabTime').classList.add('on'); $('#fabTime').setAttribute('aria-pressed', 'true');
+    tbRefresh(); // يبدأ الطلبين ويرفع عدّاد الانشغال قبل أول رسم
+    tbRender();
+    layout();
+  }
+  function tbClose() {
+    clearTimeout(TB.mt); clearTimeout(TB.it);
+    for (const l of [TB.layer, TB.next]) if (l && map.hasLayer(l)) map.removeLayer(l);
+    Object.assign(TB, { on: false, gen: TB.gen + 1, layer: null, next: null, key: '', stops: [], sig: '', wbSeq: TB.wbSeq + 1, s2Seq: TB.s2Seq + 1 });
+    TB.meta.clear();
+    $('#timeBar').hidden = true; $('#timeBar').innerHTML = '';
+    $('#fabTime').classList.remove('on'); $('#fabTime').setAttribute('aria-pressed', 'false');
+    setBase(base);
+    layout();
+  }
+  function tbGo(i) { if (i < 0 || i >= TB.stops.length) return; TB.i = i; TB.touched = true; tbShow(); tbApply(); tbMeta(); }
+  $('#fabTime').onclick = () => (TB.on ? tbClose() : tbOpen());
+  $('#timeBar').addEventListener('click', e => {
+    const b = e.target.closest('[data-tb]');
+    if (!b) return;
+    if (b.dataset.tb === 'close') tbClose(); else tbGo(TB.i + (b.dataset.tb === 'older' ? 1 : -1));
+  });
+  $('#timeBar').addEventListener('input', e => {
+    if (e.target.id !== 'tbRange') return;
+    TB.i = +e.target.value;
+    TB.touched = true;
+    tbShow();
+    clearTimeout(TB.it);
+    TB.it = setTimeout(() => { tbApply(); tbMeta(); }, 300);
+  });
+  map.on('moveend', () => { if (TB.on) { clearTimeout(TB.mt); TB.mt = setTimeout(tbRefresh, 700); } });
 
   /* ---------- البحث ---------- */
   let searchResults = [];
@@ -5549,6 +5755,7 @@
       '<li>«استوديو الأقمار» يفتح أرشيف Sentinel-2 لمربع من 1 إلى 50 كم بكل تواريخه: اختر الصورة من الشريط، ثم اعرضها بـ12 تركيبة ألوان أو 35 مؤشراً في 6 مجالات أو معادلتك الخاصة، مع توزيع القيم ومساحة كل فئة. وقارن تاريخين بالسحب أو بخريطة التغيّر، وارسم سلسلة زمنية، وصنّف الأرض تلقائياً أو قسّم المؤشر إلى مناطق. التصدير: KMZ وGeoTIFF وCSV.</li>' +
       '<li>زر السهم في رأس اللوحة يصغّرها لترى الخريطة كاملة، وزر العين يخفي الطبقة مؤقتاً.</li>' +
       '<li>في الاستوديو: «ارسم حقلاً» لتحصر الإحصاءات والسلسلة الزمنية والمناطق داخل حدود أرضك، و«فيلم زمني» يصنع GIF متحركاً للتغيّر عبر الأشهر، و«ثلاثي الأبعاد» يضع الطبقة فوق التضاريس.</li>' +
+      '<li>زر <b>الساعة</b> على جانب الخريطة يفتح «الصور عبر الزمن»: أحدث صور Sentinel-2 (عمرها أيام، دقتها 10 م) وأرشيف صور Esri عالية الدقة منذ 2014، في شريط واحد من الأحدث إلى الأقدم، مع تاريخ التقاط الصورة في موضعك.</li>' +
       '<li>أداة <b>القياس</b> تحسب المسافة والمساحة بالمتر المربع والدونم والهكتار.</li>' +
       '<li>«تحليل Surfer» من 500 م² إلى 5 كم: ست طبقات بأسلوب Satellite Map Analyzer وست خرائط Surfer لمتغير تختاره: السطوع أو الارتفاع أو الانحدار أو TPI أو TWI أو عمق المنخفضات المغلقة أو NDVI وNDWI وMNDWI وBSI أو الرادار وتغيّره أو مؤشر الأولوية المركب أو قراءاتك من ملف CSV بالكريغنغ أو IDW.</li>' +
       '<li>«حوض التصريف وحصاد المياه» من قائمة أي نقطة: حدود الحوض والمجاري وزمن التركيز والجريان لمطرة تختارها، وجدول سد عند المصب بسعة البحيرة وحجم الردم.</li>' +
@@ -5576,6 +5783,7 @@
       '<p>الإصدار ' + VERSION + ' · مجاني بالكامل، بلا حساب ولا إعلانات. مواقعك المحفوظة تبقى في متصفح جهازك فقط ولا تُرسل إلى أي خادم.</p>' +
       '<h3 style="font-size:15px">مصادر البيانات</h3><ul class="steps">' +
       '<li>صور الأقمار الصناعية: Esri World Imagery (Esri، Maxar، Earthstar Geographics).</li>' +
+      '<li>الصور عبر الزمن: أرشيف Esri World Imagery Wayback (قائمة الإصدارات وخدمة تواريخ الالتقاط)، وطريقة فحص التغيّر من مكتبة Esri المفتوحة wayback-core (ترخيص Apache-2.0)؛ وصور Sentinel-2 L2A عبر فهرس Microsoft Planetary Computer وخادم بلاطاته (Contains modified Copernicus Sentinel data).</li>' +
       '<li>الخرائط: OpenStreetMap وOpenTopoMap.</li>' +
       '<li>الارتفاعات: Copernicus DEM GLO-30 (رادار TanDEM-X، 2011 إلى 2015) عبر Microsoft Planetary Computer، ' + COP_CREDIT + '. وللمقارنة، أو إن تعذّر، Terrain Tiles على AWS Open Data (من Mapzen، تجمع SRTM وغيرها). الدقة نحو 30 م.</li>' +
       '<li>مؤشرا NDVI والرطوبة والطبقات الجيولوجية واستوديو الأقمار: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +

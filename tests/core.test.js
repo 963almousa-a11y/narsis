@@ -299,3 +299,46 @@ test('sampleDEM من دالة ارتفاع بدل صورة البلاطات', ()
     assert.ok(Math.abs(E[j * N + i] - (100 * ll.lat + ll.lng)) < 1e-3);
   }
 });
+
+test('Wayback: ترتيب الإصدارات من الأحدث وتحويل قالب البلاطات', () => {
+  const it = (d, r) => ({ itemTitle: 'World Imagery (Wayback ' + d + ')', itemURL: 'https://x/tile/' + r + '/{level}/{row}/{col}', metadataLayerUrl: 'https://m/' + r, itemID: 'a', metadataLayerItemID: 'b', layerIdentifier: 'c' });
+  const R = NC.wbReleases({ 10: it('2014-02-20', 10), 500: it('2020-01-08', 500), 12718: it('2026-12-17', 12718), bad: it('2021-01-01', 1), 7: { itemTitle: 'بلا تاريخ', itemURL: 'u', metadataLayerUrl: 'm' } });
+  assert.deepEqual(R.map(r => r.rel), [12718, 500, 10]);
+  assert.equal(R[0].url, 'https://x/tile/12718/{z}/{y}/{x}');
+  assert.equal(R[1].date, '2020-01-08');
+});
+
+test('Wayback: الإصدارات التي تغيّرت صورتها في البلاطة، بطريقة tilemap', async () => {
+  const rels = [9, 8, 7, 6, 5, 4, 3, 2, 1].map(r => ({ rel: r, date: '2020-01-0' + r }));
+  // الصورة تغيّرت في 8 و6 و5 (بحجم 6 نفسه فهي نسخة واحدة) و3، ولا صورة قبل 3
+  const change = { 8: 800, 6: 600, 5: 600, 3: 300 }, asked = [];
+  const tilemap = async r => {
+    asked.push(r);
+    const c = Object.keys(change).map(Number).filter(x => x <= r).sort((a, b) => b - a)[0];
+    return c ? { data: [1], select: [c], size: [change[c]] } : { data: [0] };
+  };
+  const out = await NC.wbChanges(rels, tilemap);
+  assert.deepEqual(out.map(o => o.rel), [8, 5, 3]); // من الحجمين المتساويين يبقى الأقدم، كما في مكتبة Esri
+  assert.deepEqual(asked, [9, 7, 5, 4, 2]);
+  assert.deepEqual((await NC.wbChanges(rels, async () => null)).length, 0);
+  // رد يشير إلى إصدار أحدث من المسؤول عنه لا يدخل في حلقة
+  assert.equal((await NC.wbChanges(rels, async r => ({ data: [1], select: [9], size: [1] }))).length, 1);
+});
+
+test('Wayback: رابط تاريخ الالتقاط وقراءة رده', () => {
+  const u = NC.wbMetaUrl('https://m/S', 17, 33.5, 36.25);
+  assert.ok(u.startsWith('https://m/S/6/query?') && u.includes('SRC_DATE2') && decodeURIComponent(u).includes('"x":36.25,"y":33.5'));
+  assert.ok(NC.wbMetaUrl('https://m/S', 5, 0, 0).startsWith('https://m/S/13/') && NC.wbMetaUrl('https://m/S', 24, 0, 0).startsWith('https://m/S/0/'));
+  const a = NC.wbMetaParse({ features: [{ attributes: { SRC_DATE2: Date.UTC(2023, 4, 14), NICE_DESC: 'Maxar', SRC_DESC: 'WV03', SAMP_RES: 0.5, SRC_ACC: 5 } }] });
+  assert.deepEqual(a, { date: '2023-05-14', provider: 'Maxar', sensor: 'WV03', res: 0.5, acc: 5 });
+  assert.equal(NC.wbMetaParse({ features: [{ attributes: { SRC_DATE2: 20190702 } }] }).date, '2019-07-02');
+  assert.equal(NC.wbMetaParse({ features: [] }), null);
+});
+
+test('Sentinel-2: أحدث تاريخ ثم أصفى تاريخ في كل شهر', () => {
+  const f = (id, d, c) => ({ id, bbox: [0, 0, 1, 1], properties: { datetime: d + 'T08:00:00Z', 'eo:cloud_cover': c } });
+  const st = NC.s2Stops([f('a', '2026-12-25', 9), f('b', '2026-12-25', 2), f('c', '2026-12-20', 0), f('d', '2026-12-10', 5), f('e', '2026-11-30', 7), f('g', '2026-11-05', 3), f('h', '2026-10-01', 1)], 4);
+  assert.deepEqual(st.map(s => s.date), ['2026-12-25', '2026-12-20', '2026-11-05', '2026-10-01']);
+  assert.equal(st[0].items.length, 2); assert.equal(st[0].cloud, 9);
+  assert.deepEqual(NC.s2Stops([], 5), []);
+});

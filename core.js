@@ -435,6 +435,73 @@
     return n;
   }
 
+  /* ---------- الصور عبر الزمن: إصدارات أرشيف Esri Wayback ومشاهد Sentinel-2 ---------- */
+  /** إصدارات Wayback من ملف إعدادها، الأحدث أولاً: { rel, date, url (قالب بلاطات Leaflet), meta (خدمة تواريخ الالتقاط) } */
+  function wbReleases(cfg) {
+    const out = [];
+    for (const k of Object.keys(cfg || {})) {
+      const it = cfg[k], m = it && typeof it.itemTitle === 'string' && it.itemTitle.match(/\d{4}-\d{2}-\d{2}/);
+      if (!m || !/^\d+$/.test(k) || typeof it.itemURL !== 'string' || typeof it.metadataLayerUrl !== 'string') continue;
+      out.push({ rel: +k, date: m[0], url: it.itemURL.replace('{level}', '{z}').replace('{row}', '{y}').replace('{col}', '{x}'), meta: it.metadataLayerUrl });
+    }
+    return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.rel - a.rel));
+  }
+  /**
+   * الإصدارات التي تغيّرت فيها صورة بلاطة واحدة، الأحدث أولاً، بطريقة مكتبة Esri المفتوحة wayback-core:
+   * رد tilemap لإصدار فيه data[0] (هل للبلاطة صورة) وselect[0] (آخر إصدار غيّرها حتى ذلك الإصدار) وsize[0] (حجم صورتها)،
+   * ثم يُسأل عن الإصدار السابق لـ select حتى لا تبقى صورة. tilemap(rel) تعيد الرد أو null.
+   */
+  async function wbChanges(rels, tilemap, maxReq) {
+    const idx = new Map(rels.map((r, i) => [r.rel, i])), out = [];
+    for (let i = 0, n = 0; i < rels.length && n < (maxReq || 80); n++) {
+      const t = await tilemap(rels[i].rel);
+      if (!t || !t.data || !t.data[0]) break;
+      const j = idx.get(t.select && t.select[0] ? +t.select[0] : rels[i].rel), size = (t.size && t.size[0]) || 0;
+      if (j == null || j < i) break;
+      // shortcut: إصداران متتاليان بحجم الصورة نفسه يُعدّان نسخة واحدة دون تنزيل الصورتين، كخيار onlyUseSizeToFilterDuplicates في مكتبة Esri
+      const last = out[out.length - 1], it = Object.assign({}, rels[j], { size });
+      if (last && size && last.size === size) out[out.length - 1] = it; else out.push(it);
+      i = j + 1;
+    }
+    return out;
+  }
+  /** رابط سؤال خدمة Wayback عن تاريخ التقاط الصورة ومصدرها ودقتها عند نقطة؛ للخدمة 14 طبقة من التكبير 23 (0) إلى 10 (13) */
+  function wbMetaUrl(meta, z, lat, lng) {
+    const layer = Math.max(0, Math.min(13, 23 - Math.round(z)));
+    return meta + '/' + layer + '/query?f=json&where=1%3D1&outFields=SRC_DATE2%2CNICE_DESC%2CSRC_DESC%2CSAMP_RES%2CSRC_ACC&returnGeometry=false' +
+      '&geometryType=esriGeometryPoint&spatialRel=esriSpatialRelIntersects&geometry=' + encodeURIComponent(JSON.stringify({ spatialReference: { wkid: 4326 }, x: +lng.toFixed(6), y: +lat.toFixed(6) }));
+  }
+  /** رد خدمة التواريخ: { date: 'YYYY-MM-DD', provider, sensor, res, acc } أو null */
+  function wbMetaParse(js) {
+    const a = js && js.features && js.features[0] && js.features[0].attributes;
+    if (!a) return null;
+    const v = a.SRC_DATE2, s = String(v == null ? '' : v);
+    const date = typeof v === 'number' && v > 1e11 ? new Date(v).toISOString().slice(0, 10) : /^\d{8}$/.test(s) ? s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8) : /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+    const num = x => (typeof x === 'number' && isFinite(x) && x > 0 ? x : null);
+    return { date, provider: a.NICE_DESC || null, sensor: a.SRC_DESC || null, res: num(a.SAMP_RES), acc: num(a.SRC_ACC) };
+  }
+  /**
+   * تواريخ Sentinel-2 من نتائج بحث STAC: أحدث تاريخ أولاً، ثم أصفى تاريخ في كل شهر، حتى n تاريخ، الأحدث أولاً.
+   * لكل تاريخ ملفاته (id وbbox) وأكبر نسبة غيوم بينها.
+   */
+  function s2Stops(feats, n) {
+    const by = new Map();
+    for (const f of feats || []) {
+      const d = f && f.properties && String(f.properties.datetime || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) continue;
+      const g = by.get(d) || { date: d, items: [], cloud: 0 };
+      g.items.push({ id: f.id, bbox: f.bbox });
+      g.cloud = Math.max(g.cloud, +f.properties['eo:cloud_cover'] || 0);
+      by.set(d, g);
+    }
+    const all = [...by.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
+    if (!all.length) return [];
+    const pick = [all[0]], months = new Map();
+    for (const g of all) { const m = g.date.slice(0, 7), b = months.get(m); if (!b || g.cloud < b.cloud) months.set(m, g); }
+    for (const g of months.values()) if (!pick.includes(g)) pick.push(g);
+    return pick.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, n || 12);
+  }
+
   /** ميل واتجاه وإضاءة تلية بطريقة Horn */
   function terrainDerivatives(E, N, cs) {
     const slope = new Float32Array(N * N), shade = new Float32Array(N * N);
@@ -3817,7 +3884,7 @@
     kdTree, kdNearest, mergeCoincident, variogram, VGM_NAME, vgmAt, fitVariogram, krigeGrid, krigePoints, crossValidate, twiGrid,
     flowChildren, upstreamTouchesEdge, kirpichTc, scsRunoff, scsPeak, basinAnalysis, reservoirCurve, damFill,
     project, unproject, metersPerPixel, squareBox, zoomForSide, tilesForBox, TILE,
-    layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop, copItemId, copPlan, copPut, copAt, parseNpy, demDiff, markConfirmed,
+    layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop, copItemId, copPlan, copPut, copAt, parseNpy, demDiff, markConfirmed, wbReleases, wbChanges, wbMetaUrl, wbMetaParse, s2Stops,
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
     crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,
