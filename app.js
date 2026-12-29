@@ -623,7 +623,9 @@
     if (rg && x) { rg.value = TB.i; rg.setAttribute('aria-valuetext', tbName(x)); }
     if (nb) nb.disabled = TB.i <= 0;
     if (ob) ob.disabled = TB.i >= n - 1;
-    if ($('#tbInfo')) $('#tbInfo').innerHTML = tbInfo(x);
+    // منطقة الإعلان لا تُعاد كتابتها بالنص نفسه عند كل تحريك للخريطة، كي لا يكرره قارئ الشاشة
+    const h = tbInfo(x), el = $('#tbInfo');
+    if (el && el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
   }
   function tbLayer(x) {
     if (x.kind === 'wb') return L.tileLayer(x.r.url, { maxNativeZoom: 19, maxZoom: 21, zIndex: 0, attribution: 'Esri Wayback، Maxar، Earthstar Geographics' });
