@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.5';
+  const VERSION = '2.6';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -283,7 +283,17 @@
     if (failed === tiles.length || (strict && failed)) throw new Error('تعذّر تحميل البيانات من الخادم');
     return { cv, ctx, ox, oy, w, h };
   }
-  async function elevationAt(lat, lng) {
+  // ارتفاع نقطة من Copernicus، أو null إن تعذّر. الخادم يجيب عادة بعد 6 إلى 12 ثانية
+  async function copPointAt(lat, lng) {
+    if (Date.now() < copOff) return null;
+    try {
+      // ملف الدرجة N33 E036 يمتد نصف ثانية قوسية شمال خط العرض 34 وغرب خط الطول 36 (مراكز خلاياه على الثواني الكاملة)
+      const r = await fetchRetry(PC_DATA + '/item/point/' + lng.toFixed(6) + ',' + lat.toFixed(6) + COP_P + NC.copItemId(Math.ceil(lat - 0.5 / 3600) - 1, Math.floor(lng + 0.5 / 3600)), 1, 20000);
+      const v = r.ok ? (await r.json()).values : null;
+      return v && v[0] > -1000 && v[0] < 9000 ? v[0] : null;
+    } catch (e) { return null; }
+  }
+  async function srtmAt(lat, lng) {
     const z = 15, p = NC.project(lat, lng, z), tx = Math.floor(p.x / 256), ty = Math.floor(p.y / 256);
     const bmp = await loadImg(DEM(z, ((tx % 32768) + 32768) % 32768, ty));
     const cv = document.createElement('canvas');
@@ -293,11 +303,16 @@
     const d = c.getImageData(Math.min(255, Math.floor(p.x - tx * 256)), Math.min(255, Math.floor(p.y - ty * 256)), 1, 1).data;
     return NC.terrarium(d[0], d[1], d[2]);
   }
+  async function elevationAt(lat, lng) {
+    const v = await copPointAt(lat, lng);
+    return v != null ? v : srtmAt(lat, lng);
+  }
+  // SRTM يظهر فوراً ثم يحل محله Copernicus حين يصل، في البطاقة نفسها فقط
   function fillElev(p) {
-    elevationAt(p.lat, p.lng).then(v => {
-      const el = $('#ctxElev');
-      if (el) el.innerHTML = 'الارتفاع التقريبي: <b>' + Math.round(v) + ' م</b> <small>(نموذج ارتفاع رقمي، دقة نحو 30 م)</small>';
-    }).catch(() => { const el = $('#ctxElev'); if (el) el.textContent = 'تعذّر جلب الارتفاع الآن.'; });
+    const el = $('#ctxElev'), put = (v, src) => { if (el && el.isConnected) el.innerHTML = 'الارتفاع التقريبي: <b>' + Math.round(v) + ' م</b> <small>(' + src + '، دقة نحو 30 م)</small>'; };
+    let cop = false;
+    srtmAt(p.lat, p.lng).then(v => { if (!cop) put(v, 'SRTM'); }).catch(() => { if (!cop && el && el.isConnected) el.textContent = 'تعذّر جلب الارتفاع الآن.'; });
+    copPointAt(p.lat, p.lng).then(v => { if (v != null) { cop = true; put(v, 'Copernicus'); } });
   }
 
   /* ---------- GPS ---------- */
@@ -790,14 +805,48 @@
     }
     throw new Error('لا توجد صورة واضحة لهذه المنطقة بهذا التكبير');
   }
+  /* ---------- نموذج الارتفاع: Copernicus GLO-30 من Microsoft Planetary Computer، وSRTM (Terrarium على AWS) احتياطاً وللمقارنة ---------- */
+  const COP_P = '?collection=cop-dem-glo-30&assets=data&item=';
+  const COP_CREDIT = 'produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved';
+  // في اختبار على درجة دمشق كاملة أكّد SRTM نحو 62% من منخفضات Copernicus، ونحو 17% فقط حين أُزيح الموقع 1 كم (صدفة)
+  const DEP_CONF_NOTE = (n, of) => '«مؤكد»: يرى نموذج SRTM المستقل (عام 2000) منخفضاً في الموضع نفسه أيضاً، وذلك ' + n + ' من ' + of + '. غير المؤكد قد يكون ضجيجاً في Copernicus أو تغيّراً في الأرض بعد عام 2000، فهو أضعف دليلاً.';
+  // مقاطع npy على شبكة Copernicus الأصلية (كل k ثانية قوسية) لكل ملف درجة يمسّه المطلوب؛ مربع البحر لا ملف له (404)
+  // shortcut: فوق خط العرض 50 تتباعد أعمدة Copernicus (1.5 ثانية فأكثر) فيكرر الخادم القيم بلا دقة إضافية، يكفي هذا ما بقي العمل في سوريا وجوارها
+  let copOff = 0; // بعد انقطاع الاتصال بالخادم يُترك Copernicus عشر دقائق حتى لا ينتظر كل تحليل مهلته من جديد
+  async function copLoad(b, k) {
+    if (Date.now() < copOff) throw new Error('خادم Copernicus غير متاح الآن');
+    const R = NC.copPlan(b, k);
+    const got = await Promise.all(R.parts.map(async p => {
+      const r = await fetchRetry(PC_DATA + '/item/bbox/' + p.bbox.map(v => v.toFixed(7)).join(',') + '/' + p.w + 'x' + p.h + '.npy' + COP_P + p.id, 2, 30000).catch(e => { copOff = Date.now() + 6e5; throw e; });
+      if (r.status === 404) return 0;
+      if (!r.ok) throw new Error('خادم Copernicus أجاب ' + r.status);
+      return NC.copPut(R, p, NC.parseNpy(new Uint8Array(await r.arrayBuffer())));
+    }));
+    if (got.reduce((a, v) => a + v, 0) < 0.5 * R.W * R.H) throw new Error('لا يغطي Copernicus هذا المربع');
+    return R;
+  }
+  // ما ينقص شبكة Copernicus يُملأ من SRTM في الموضع نفسه، وإلا من الجوار
+  function copFill(Z, Zs, G) {
+    let miss = 0;
+    for (let i = 0; i < Z.length; i++) if (!(Z[i] === Z[i])) { if (Zs && Zs[i] === Zs[i]) Z[i] = Zs[i]; else miss++; }
+    return miss ? NC.fillGaps(Z, G).Z : Z;
+  }
+  // خطوة Copernicus بالثواني القوسية: الأصلية (نحو 30 م) ما لم تكن الشبكة أخشن منها بكثير، فيُقرأ أقل
+  const copStep = cell => Math.min(8, Math.max(1, Math.floor(cell / 30)));
   async function loadDEM(center, side) {
     const demSide = Math.max(side, 300), ext = demSide * 1.5, M_ = 192, N = 128, off = 32;
     const zd = NC.zoomForSide(center.lat, ext, M_, 15);
     const extBox = NC.squareBox(center, ext, zd);
-    const m = await mosaic(extBox, DEM, true);
-    const md = m.ctx.getImageData(0, 0, m.w, m.h);
-    const Eext = NC.sampleDEM({ w: m.w, h: m.h, data: md.data, ox: m.ox, oy: m.oy }, extBox, M_);
-    return { Eext, E: NC.crop(Eext, M_, off, N), M: M_, N, off, cs: demSide / N, demBox: NC.squareBox(center, demSide, zd), demSide };
+    const [ms, mc] = await Promise.allSettled([mosaic(extBox, DEM, true), copLoad(extBox.bounds, copStep(ext / M_))]);
+    let Es = null, Ec = null;
+    if (ms.status === 'fulfilled') {
+      const m = ms.value, md = m.ctx.getImageData(0, 0, m.w, m.h);
+      Es = NC.sampleDEM({ w: m.w, h: m.h, data: md.data, ox: m.ox, oy: m.oy }, extBox, M_);
+    }
+    if (mc.status === 'fulfilled') Ec = copFill(NC.sampleDEM({ at: (lat, lng) => NC.copAt(mc.value, lat, lng) }, extBox, M_), Es, M_);
+    if (!Ec && !Es) throw ms.reason;
+    const Eext = Ec || Es;
+    return { Eext, E: NC.crop(Eext, M_, off, N), src: Ec ? 'cop' : 'srtm', srtm: Ec && Es, M: M_, N, off, cs: demSide / N, demBox: NC.squareBox(center, demSide, zd), demSide };
   }
   function rgbaCanvas(Ly) {
     const c = document.createElement('canvas');
@@ -1154,10 +1203,11 @@
     if (m.id === 'conv') return '<div class="k"><span><i style="background:rgb(205,15,40)"></i>قوي <b>' + pct(st.strong) + '</b></span><span><i style="background:rgb(245,95,40)"></i>حديد + طين <b>' + pct(st.both) + '</b></span>' +
       '<span><i style="background:rgb(240,210,60)"></i>طين فقط <b>' + pct(st.clayOnly) + '</b></span><span><i style="background:rgb(240,150,50)"></i>حديد فقط <b>' + pct(st.ironOnly) + '</b></span></div><p>' + m.read + '</p>';
     if (m.id === 'dep') {
-      if (!st.count) return '<p>لا توجد منخفضات مغلقة أعمق من 2 م وأوسع من هكتار في هذا المربع.</p><p>' + m.read + '</p>';
+      const srcN = st.src === 'srtm' ? '<p class="note">من نموذج SRTM، لأنه تعذّر الوصول إلى Copernicus، فلا مقارنة بين النموذجين.</p>' : '';
+      if (!st.count) return '<p>لا توجد منخفضات مغلقة أعمق من 2 م وأوسع من هكتار في هذا المربع.</p>' + srcN + '<p>' + m.read + '</p>';
       return '<p>عدد المنخفضات <b>' + st.count + '</b> · أعمقها <b>' + st.maxDepth.toFixed(1) + ' م</b> · مساحتها مجتمعة <b>' + areaText(st.area) + '</b></p>' +
-        '<div class="chips">' + st.list.slice(0, 5).map((c, i) => '<button class="chip" data-act="goto" data-lat="' + c.lat.toFixed(6) + '" data-lng="' + c.lng.toFixed(6) + '">' + (i + 1) + ' · عمق ' + c.depth.toFixed(1) + ' م<small>' + areaText(c.area) + '</small></button>').join('') + '</div>' +
-        '<p>' + m.read + '</p>';
+        '<div class="chips">' + st.list.slice(0, 5).map((c, i) => '<button class="chip" data-act="goto" data-lat="' + c.lat.toFixed(6) + '" data-lng="' + c.lng.toFixed(6) + '">' + (i + 1) + ' · عمق ' + c.depth.toFixed(1) + ' م<small>' + areaText(c.area) + (st.conf != null ? (c.confirmed ? ' · مؤكد' : ' · غير مؤكد') : '') + '</small></button>').join('') + '</div>' +
+        (st.conf != null ? '<p class="note">' + DEP_CONF_NOTE(st.conf, st.count) + '</p>' : '') + srcN + '<p>' + m.read + '</p>';
     }
     return '<p>' + m.read + '</p>';
   }
@@ -1232,10 +1282,11 @@
       const Ly = NC.layerLineaments(D.E, D.N, D.cs), c = upscale(rgbaCanvas(Ly), O).c;
       A.layers[GK.lin] = { canvas: c, url: c.toDataURL('image/png'), bounds: bb, side: D.demSide, legend: legendGeo(GK.lin) };
       const Dp = NC.depressions(D.Eext, D.M, D.off, D.N, D.cs, 2, 10000), u = upscale(rgbaCanvas(Dp), O);
+      const conf = D.srtm ? NC.markConfirmed(Dp.comps, NC.depressions(D.srtm, D.M, D.off, D.N, D.cs, 2, 10000).depth, D.N, Math.max(1, Math.round(60 / D.cs))) : null;
       drawDepressionLabels(u.x, Dp, k);
       const list = Dp.comps.map(cmp => Object.assign({}, cmp, gridToLL(D, cmp.x, cmp.y)));
       A.depList = list;
-      A.layers[GK.dep] = { canvas: u.c, url: u.c.toDataURL('image/png'), bounds: bb, side: D.demSide, legend: legendGeo(GK.dep, Object.assign({}, Dp.stats, { list })) };
+      A.layers[GK.dep] = { canvas: u.c, url: u.c.toDataURL('image/png'), bounds: bb, side: D.demSide, legend: legendGeo(GK.dep, Object.assign({}, Dp.stats, { list, conf, src: D.src })) };
       A.status.dem = 'ok';
     }).catch(e => { if (id === runId) { A.status.dem = 'fail'; A.err.dem = 'تعذّر تحميل بيانات الارتفاع: ' + (e.message || 'خطأ في الاتصال'); } })
       .then(() => { if (id === runId) { if (GEO_LAYERS[A.cur - 1].src === 'dem') showLayer(A.cur); else renderAnalysisPanel(); } });
@@ -2832,7 +2883,7 @@
       f: 'السطوع = 0.299·R + 0.587·G + 0.114·B', src: 'صورة Esri World Imagery (ألوان معالَجة، وليست انعكاسية معايَرة)',
       note: 'السطوع يعكس لون السطح وظلاله لحظة التقاط الصورة (تربة، صخر، نبات، أسطح، ظلال)، وليس ارتفاعاً ولا ما تحت الأرض.' },
     dem: { name: 'الارتفاع', grp: 'dem', unit: 'م', title: 'الارتفاع (م)', hi: 'أعلى', lo: 'أخفض', dec: 1, clip: 0, minThr: 0.1, elev: 1, minSide: 150, scan: 'المسح الطبوغرافي',
-      f: '', src: 'نموذج ارتفاع رقمي (Terrarium/SRTM) دقته الأصلية نحو 30 م', note: SF_DEM_NOTE },
+      f: '', src: 'نموذج ارتفاع رقمي دقته الأصلية نحو 30 م', note: SF_DEM_NOTE },
     slope: { name: 'الانحدار', grp: 'dem', unit: '°', title: 'الانحدار (درجة)', hi: 'أشد انحداراً', lo: 'أقل انحداراً', dec: 1, clip: 1, minThr: 0.3, minSide: 150, scan: 'المسح الطبوغرافي',
       f: 'tan θ = √((∂z/∂x)² + (∂z/∂y)²)', src: 'من نموذج الارتفاع بمرشح سوبل 3 × 3',
       note: 'الانحدار محسوب من نموذج ارتفاع دقته نحو 30 م، فهو يصف المنحدرات الواسعة لا الحفر والجدران الصغيرة.' },
@@ -2958,8 +3009,10 @@
     } else S.fail.img = 'تعذّرت قراءة صورة القمر الصناعي: ' + why(ri.reason);
     if (wantDem) {
       if (rd.status === 'fulfilled' && rd.value) {
-        const Z = rd.value;
+        const Dm = rd.value, Z = Dm.Z;
         S.Z.dem = Z;
+        S.demSrc = Dm.src; S.copErr = Dm.copErr;
+        S.demCmp = Dm.srtm ? NC.demDiff(Z, Dm.srtm) : null;
         S.Z.slope = NC.terrainDerivatives(Z, q.G, q.h).slope;
         S.Z.conf = NC.confMask(S.Z.slope, 18);
         S.Z.tpi = NC.tpiGrid(Z, q.G, Math.max(2, Math.round(150 / q.h)));
@@ -2967,6 +3020,8 @@
         if (side >= SF_VARS.sink.minSide) {
           // العتبتان (2 م وهكتار) كطبقة «المنخفضات المغلقة» في التحليل الجيولوجي، حتى يتفق الأداتان
           const Dp = NC.depressions(Z, q.G, 0, q.G, q.h, 2, 10000);
+          // مؤكد: يرى SRTM المستقل (عام 2000) منخفضاً بالعتبتين نفسيهما ضمن 60 م من أعمق موضع
+          S.depConf = Dm.srtm ? NC.markConfirmed(Dp.comps, NC.depressions(Dm.srtm, q.G, 0, q.G, q.h, 2, 10000).depth, q.G, Math.max(1, Math.round(60 / q.h))) : null;
           S.dep = Dp.comps.map(c => { const E = q.E0 + (c.x - 0.5) * q.h, N = q.N1 - (c.y - 0.5) * q.h; return Object.assign(c, { E, N, ll: NC.utmInverse(E, N, q.zone, q.south) }); });
           if (S.dep.length) S.Z.sink = Dp.depth; else S.fail.sink = 'لا توجد في هذا المربع منخفضات مغلقة يزيد عمقها على 2 م في هكتار على الأقل.';
         } else S.fail.sink = 'المنخفضات المغلقة تحتاج مربعاً ضلعه 300 م فأكثر، لأن أصغر منخفض يُعتد به في نموذج ارتفاع دقته 30 م مساحته نحو هكتار.';
@@ -2987,17 +3042,30 @@
     }
     return { X, Y };
   }
+  // شبكة الارتفاع عند عقد مربع UTM: Z من Copernicus (أو SRTM إن تعذّر)، وsrtm للمقارنة حين يكون Copernicus هو المعتمد
   async function sfLoadDEM(q, zMax) {
     const c = q.center, ext = q.side * 1.15, z = NC.zoomForSide(c.lat, ext, Math.max(128, 2 * ext / q.h), zMax || 15), box = NC.squareBox(c, ext, z);
-    const m = await mosaic(box, DEM, true), d = m.ctx.getImageData(0, 0, m.w, m.h).data, G = q.G, nd = sfNodes(q, z), Z = new Float32Array(G * G);
-    const el = (x, y) => { x = Math.min(m.w - 1, Math.max(0, x)); y = Math.min(m.h - 1, Math.max(0, y)); const i = (y * m.w + x) * 4; return NC.terrarium(d[i], d[i + 1], d[i + 2]); };
-    for (let k = 0; k < G * G; k++) {
-      const px = nd.X[k] - m.ox - 0.5, py = nd.Y[k] - m.oy - 0.5, x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0;
-      Z[k] = (el(x0, y0) * (1 - fx) + el(x0 + 1, y0) * fx) * (1 - fy) + (el(x0, y0 + 1) * (1 - fx) + el(x0 + 1, y0 + 1) * fx) * fy;
+    const [ms, mc] = await Promise.allSettled([mosaic(box, DEM, true), copLoad(box.bounds, copStep(q.h))]);
+    const G = q.G, nd = sfNodes(q, z);
+    let Zs = null, Zc = null;
+    if (ms.status === 'fulfilled') {
+      const m = ms.value, d = m.ctx.getImageData(0, 0, m.w, m.h).data;
+      const el = (x, y) => { x = Math.min(m.w - 1, Math.max(0, x)); y = Math.min(m.h - 1, Math.max(0, y)); const i = (y * m.w + x) * 4; return NC.terrarium(d[i], d[i + 1], d[i + 2]); };
+      Zs = new Float32Array(G * G);
+      for (let k = 0; k < G * G; k++) {
+        const px = nd.X[k] - m.ox - 0.5, py = nd.Y[k] - m.oy - 0.5, x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0;
+        Zs[k] = (el(x0, y0) * (1 - fx) + el(x0 + 1, y0) * fx) * (1 - fy) + (el(x0, y0 + 1) * (1 - fx) + el(x0 + 1, y0 + 1) * fx) * fy;
+      }
     }
+    if (mc.status === 'fulfilled') {
+      Zc = new Float32Array(G * G);
+      for (let k = 0; k < G * G; k++) { const ll = NC.unproject(nd.X[k], nd.Y[k], z); Zc[k] = NC.copAt(mc.value, ll.lat, ll.lng); }
+      Zc = copFill(Zc, Zs, G);
+    }
+    if (!Zc && !Zs) throw ms.reason;
     // تنعيم بقدر دقة المصدر (نحو 30 م) حتى لا تظهر حواف الاستيفاء في الكنتور
-    const sg = 0.35 * 30 / q.h;
-    return sg > 0.6 ? NC.gaussBlur(Z, G, G, sg) : Z;
+    const sg = 0.35 * 30 / q.h, blur = Z => sg > 0.6 ? NC.gaussBlur(Z, G, G, sg) : Z;
+    return { Z: blur(Zc || Zs), srtm: Zc && Zs ? blur(Zs) : null, src: Zc ? 'cop' : 'srtm', copErr: mc.status === 'rejected' ? mc.reason : null };
   }
   // شبكة من صورة القمر: 'lum' السطوع بأوزان الإضاءة، و'red' مؤشر الأحمر (R − G) ÷ (R + G)
   function sfImgGrid(q, r, kind) {
@@ -3527,8 +3595,12 @@
       if (S.v === 'pse' || S.ptsMethod === 'krig') return [sfFormula(an), src + ' · كريغنغ عادي لأقرب 16 قراءة', sfVgmLine(an)].concat(warn);
       return [V.f, src + ' (القوة 2، أقرب 12 نقطة)'].concat(warn);
     }
+    if (V.grp === 'dem' && S.demSrc) { const t = S.v === 'dem' ? sfDemSrc(S) : V.src + ' (' + (S.demSrc === 'cop' ? 'Copernicus GLO-30' : 'SRTM') + ')'; return V.f ? [V.f, t] : [t]; }
     return V.f ? [V.f, V.src] : [V.src];
   }
+  const sfDemSrc = S => S.demSrc === 'cop'
+    ? 'نموذج Copernicus GLO-30 (رادار TanDEM-X، 2011 إلى 2015) دقته نحو 30 م' + (S.demCmp && S.demCmp.n ? ' · الفرق عن SRTM هنا: متوسط ' + sfIso(S.demCmp.mean.toFixed(1)) + ' م وانحراف ' + sfIso(S.demCmp.sd.toFixed(1)) + ' م' : '')
+    : 'نموذج SRTM (Terrarium) دقته نحو 30 م' + (S.copErr ? ' · تعذّر الوصول إلى Copernicus' : '');
   function sfSheet(an, k, mapCv, pic) {
     const S = an.sf, a = S.a, q = an.sq, V = SF_VARS[S.v], meta = sfMeta(an, k), id = meta.id, un = sfUnit(an), u = un ? ' ' + un : '', zd = sfZd(an);
     const cv = sfCanvas(SF_W, 2400), x = cv.getContext('2d'), R0 = SF_W - 60;
@@ -3725,7 +3797,8 @@
       const L = S.dep;
       h += '<p><b>' + L.length + '</b> منخفض مغلق، أعمقها <b><span class="ltr">' + L[0].depth.toFixed(1) + '</span> م</b> تحت حافته. الأرقام من الأعمق، واضغط رقماً للانتقال إليه:</p><div class="chips">' +
         L.slice(0, 8).map((c, i) => '<button class="chip" data-act="goto" data-lat="' + c.ll.lat.toFixed(6) + '" data-lng="' + c.ll.lng.toFixed(6) + '"><b>' + (i + 1) + '</b> عمق <span class="ltr">' + c.depth.toFixed(1) + '</span> م<small>' +
-          areaText(c.area) + (c.edge ? ' · عند الحافة' : '') + '</small></button>').join('') + '</div>' +
+          areaText(c.area) + (S.depConf != null ? (c.confirmed ? ' · مؤكد' : ' · غير مؤكد') : '') + (c.edge ? ' · عند الحافة' : '') + '</small></button>').join('') + '</div>' +
+        (S.depConf != null ? '<p class="note">' + DEP_CONF_NOTE(S.depConf, L.length) + '</p>' : '') +
         (L.some(c => c.edge) ? '<p class="note">«عند الحافة»: المنخفض يبلغ حافة المربع فقد يمتد خارجه، فعمقه ومساحته حد أدنى. انقل مركز المربع إليه أو كبّره.</p>' : '');
     }
     if (id === 'fill' || id === 'cimg') h += '<p>الفاصل بين الخطوط ' + n(a.iv, a.dec) + (a.mj > 1 ? '، والرئيسي المرقّم كل ' + n(a.iv * a.mj, a.dec) : '') + ' · ' + a.lv.length + ' مستوى</p>';
@@ -3810,7 +3883,7 @@
         '<div class="legend">' + (meta.flat ? '<div class="sfhead"><p><b>' + meta.name + '</b>: ' + meta.what + '</p><button class="sfthumb" data-act="sfView" aria-label="عرض صفحة الخريطة كاملة"><img src="' + ly.url + '" alt=""></button></div>'
           : '<button class="sfprev" data-act="sfView" aria-label="عرض صفحة الخريطة كاملة"><img src="' + ly.prev + '" alt="' + meta.name + '"></button><p><b>' + meta.name + '</b>: ' + meta.what + '</p>') + ly.legend +
         (meta.id === 's3d' || meta.id === 'w3d' ? '<div class="chips"><button class="chip" data-act="sfRot"' + (S.ready ? '' : ' disabled') + '>تدوير المنظر 90°<small>إلى ' + SF_VIEWS[(S.view + 1) % SF_VIEWS.length].l + '</small></button></div>' : '') +
-        sfNotes(an) + '<p class="note">' + V.note + '</p></div>';
+        sfNotes(an) + '<p class="note">' + V.note + '</p>' + (V.grp === 'dem' && S.demSrc ? '<p class="note">' + sfDemSrc(S) + '</p>' : '') + '</div>';
     }
     const ok = S.ready && !fail;
     panel.innerHTML = '<div class="ph"><h2>تحليل Surfer ' + sideLabel(an.side) + ' <small class="ltr coords">' + llText(an.center, 5) + '</small><small class="minsub">' + k + ' · ' + meta.short + ' · Z: ' + V.name + '</small></h2>' + headBtns() + '<button class="x" data-act="aClose" aria-label="إغلاق التحليل">' + I.close + '</button></div>' +
@@ -3992,7 +4065,7 @@
       'anomalies.csv: مناطق المتبقي المرقّمة في الخريطة 12. zscore-zones.csv: مناطق |Z| ≥ 2 المرقّمة في الطبقتين 5 و6.',
       '',
       'تنبيه: هذه الخرائط تصف سطح الأرض فقط (لون الصورة أو الارتفاع أو الطيف أو ارتداد الرادار أو قراءاتك)، ولا تكشف ما تحت الأرض.',
-      'المصادر: Esri World Imagery' + (S.Z.dem ? '، ونموذج الارتفاع Mapzen Terrarium (AWS Open Data)' : '') + (S.s2 ? '، وCopernicus Sentinel-2' : '') + (S.s1 ? '، وCopernicus Sentinel-1 عبر Microsoft Planetary Computer' : '') +
+      'المصادر: Esri World Imagery' + (S.Z.dem ? (S.demSrc === 'cop' ? '، ونموذج الارتفاع Copernicus DEM GLO-30 عبر Microsoft Planetary Computer (' + COP_CREDIT + ') وSRTM (Mapzen Terrarium على AWS) للمقارنة' : '، ونموذج الارتفاع Mapzen Terrarium (AWS Open Data)') : '') + (S.s2 ? '، وCopernicus Sentinel-2' : '') + (S.s1 ? '، وCopernicus Sentinel-1 عبر Microsoft Planetary Computer' : '') +
         (S.s2 || S.s1 ? ' (يحتوي بيانات Copernicus Sentinel معدّلة)' : '') + '. أُنشئت بتطبيق المهندس نرسيس بتاريخ ' + new Date().toISOString().slice(0, 10) + '.'
     ]).filter(s => s !== '').join('\r\n') + '\r\n') });
     saveFile(new Blob([NC.zipStore(files)], { type: 'application/zip' }), 'narsis-surfer-' + tag + '-' + stamp() + '.zip');
@@ -4048,6 +4121,7 @@
       '<h4>المتغير Z (من أين تأتي القيم)</h4>' +
       '<p><b>سطوع الصورة</b> من صورة القمر، يصلح لكل الأحجام حتى 500 م². صورة Esri ألوانها معالَجة، فهي لا تُعايَر إلى انعكاسية.</p>' +
       '<p><b>الارتفاع والانحدار وTPI</b> من نموذج ارتفاع دقته نحو 30 م، لمربع 150 م فأكبر: ' + f('tan θ = √((∂z/∂x)² + (∂z/∂y)²)') + ' و' + f('TPI = z − (1/N)·Σ z_j') + ' في جوار 150 م.</p>' +
+      '<p><b>نموذج الارتفاع</b>: Copernicus GLO-30 من رادار TanDEM-X (2011 إلى 2015)، يُقرأ على شبكته الأصلية من Microsoft Planetary Computer. وهو نموذج سطح يشمل أسطح المباني ورؤوس الأشجار، فالمنخفض في منطقة مبنية قد يكون شارعاً أو فناءً. يُحمَّل معه SRTM (عام 2000) للمقارنة، ويحل محله إن تعذّر الوصول. في اختبار على درجة دمشق كاملة كان ضجيج Copernicus في الأرض المنبسطة أقل بنحو 40%، ووجدت دالة المنخفضات فيه 715 منخفضاً مقابل 5,844 في SRTM أغلبها ضجيج. الدقة المكانية نفسها (30 م)، فلا يُظهر أي منهما ما هو أصغر.</p>' +
       '<p><b>Sentinel-2</b> (لمربع 200 م فأكبر، دقة 10 إلى 20 م): الانعكاسية السطحية جاهزة في منتج L2A ' + f('ρ = DN × scale + offset') + '، فلا حاجة لمعادلة ' + f('ρ = π·L·d² ÷ (ESUN·cos θs)') + ' التي تخص الصور غير المصححة. ' +
         f('NDVI = (B8 − B4) ÷ (B8 + B4)') + '، ' + f('NDWI = (B8 − B11) ÷ (B8 + B11)') + '، ' + f('BSI = ((B11 + B4) − (B8 + B2)) ÷ ((B11 + B4) + (B8 + B2))') + '، الطين ' + f('B11 ÷ B12') + '، الحديد ' + f('B4 ÷ B2') + '.</p>' +
       '<p><b>Sentinel-1</b> (رادار، دقة نحو 10 م): ' + f('σ⁰(dB) = 10·log₁₀(σ⁰)') + ' بعد ترشيح Lee للضجيج المرقّط، ونسبة الاستقطاب ' + f('VH/VV = σ⁰VH − σ⁰VV') + ' بالديسيبل، والتغيّر الزمني ' + f('Δσ⁰ = σ⁰(t₂) − σ⁰(t₁)') +
@@ -4059,7 +4133,7 @@
         '<b>الكريغنغ العادي</b> (الطريقة الافتراضية في Surfer): ' + f('Z = Σ λᵢ·zᵢ ، Σ λᵢ = 1') + ' بأوزان تُحسب من <b>المتغير</b> ' + f('γ(h) = Σ (zᵢ − zⱼ)² ÷ 2N(h)') + ' الذي يُطابَق آلياً بنموذج كروي أو أسي (أثر الكتلة c₀ والعتبة c والمدى a) أو خطي أو قوة ' + f('γ = c₀ + c·dᵖ') + ' (للقراءات ذات الاتجاه العام)، ومعه خريطة خطأ التقدير ' + f('σ') + '؛ و<b>IDW</b>: ' + f('Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²') + ' لأقرب 12 نقطة. ' +
         '<b>التحقق المتقاطع</b> يترك كل قراءة ويقدّرها من البقية، ثم يقارن متوسط الخطأ RMSE للطريقتين ويعرض الأدق، ويمكنك التبديل بينهما.</p>' +
       '<p><b>للمياه</b>: ' + f('TWI = ln(a ÷ tan β)') + ' مؤشر الرطوبة الطبوغرافي من نموذج الارتفاع (أين يتجمع الجريان السطحي)، و' + f('MNDWI = (B3 − B11) ÷ (B3 + B11)') + ' من Sentinel-2 للماء المكشوف على السطح. كلاهما يصف السطح، ولا يرى المياه الجوفية؛ لمعرفة ما تحت الأرض تحتاج قراءات ميدانية (سبر كهربائي أو آبار) تحوّلها هنا إلى خرائط.</p>' +
-      '<p><b>عمق المنخفضات المغلقة</b> (لمربع 300 م فأكبر): يُملأ نموذج الارتفاع من حواف المربع بالفيضان ذي الأولوية حتى لا تبقى حفرة يحتبس فيها الماء، ثم ' + f('D = F − z') + ' عمق كل نقطة تحت منسوب الماء F. يبقى من المنخفضات ما يزيد عمقه على 2 م في هكتار على الأقل (العتبتان نفسهما في طبقة «المنخفضات» بالتحليل الجيولوجي)، وتُعرض مساحة الوعاء كله وأعمق نقطة فيه. قد يكون المنخفض حفرة انهدام فوق فراغ انهار، أو فوهة أو سبخة أو مقلعاً أو خطأً في النموذج. هذا عمق الحفرة على السطح، لا عمق فراغ تحت الأرض.</p>' +
+      '<p><b>عمق المنخفضات المغلقة</b> (لمربع 300 م فأكبر): يُملأ نموذج الارتفاع من حواف المربع بالفيضان ذي الأولوية حتى لا تبقى حفرة يحتبس فيها الماء، ثم ' + f('D = F − z') + ' عمق كل نقطة تحت منسوب الماء F. يبقى من المنخفضات ما يزيد عمقه على 2 م في هكتار على الأقل (العتبتان نفسهما في طبقة «المنخفضات» بالتحليل الجيولوجي)، وتُعرض مساحة الوعاء كله وأعمق نقطة فيه. قد يكون المنخفض حفرة انهدام فوق فراغ انهار، أو فوهة أو سبخة أو مقلعاً أو خطأً في النموذج. هذا عمق الحفرة على السطح، لا عمق فراغ تحت الأرض. «مؤكد» يعني أن SRTM يرى منخفضاً بالعتبتين نفسيهما ضمن 60 م من أعمق موضع: أكّد SRTM في اختبار دمشق نحو 62% من منخفضات Copernicus، و17% فقط بالصدفة حين أُزيح الموقع 1 كم.</p>' +
       '<h4>الطبقات الست</h4>' + SF_SIX.map((m, i) => '<p><b>' + (i + 1) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
       '<p>درجة الشذوذ في الطبقات 1 و5 و6: ' + f('Z = (V − μ_local) ÷ σ_local') + '، حيث ' + f('μ_local') + ' متوسط نافذة عرضها نحو خُمس الضلع، و' + f('σ_local') + ' الانحراف النموذجي للفروق المحلية (بعد طرح الميل العام) حتى لا يُخفي المعلَم الكبير نفسه. لتغيّر الرادار والمؤشر المركب تُحسب على كامل المربع ' + f('Z_Δ = (Δ − μ_Δ) ÷ σ_Δ') + ' كما في معادلة الفرق الزمني. البارز ما تجاوز ' + f('|Z| ≥ 2') + '.</p>' +
       '<h4>خرائط Surfer</h4>' + SF_LAYERS.map((m, i) => '<p><b>' + (i + 7) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
@@ -4584,7 +4658,7 @@
   async function gmTool(name, a) {
     const num = v => +v, okLL = () => isFinite(num(a.lat)) && isFinite(num(a.lng)) && Math.abs(a.lat) <= 90 && Math.abs(a.lng) <= 180;
     try {
-      if (name === 'get_elevation') { if (!okLL()) return { error: 'invalid coordinates' }; return { elevation_m: Math.round(await elevationAt(num(a.lat), num(a.lng))), source: 'Terrain Tiles DEM (~30 m)' }; }
+      if (name === 'get_elevation') { if (!okLL()) return { error: 'invalid coordinates' }; return { elevation_m: Math.round(await elevationAt(num(a.lat), num(a.lng))), source: 'Copernicus GLO-30 DEM, or SRTM if unavailable (~30 m)' }; }
       if (name === 'get_weather') {
         if (!okLL()) return { error: 'invalid coordinates' };
         const days = Math.max(1, Math.min(365, Math.round(num(a.days) || 30))), d1 = new Date(Date.now() - 2 * 864e5), d0 = new Date(d1.getTime() - days * 864e5);
@@ -4917,7 +4991,7 @@
         const W = BS_WIN[wi];
         if (wi) { X.msg = 'الحوض أوسع من ' + sideLabel(BS_WIN[wi - 1].w) + '؛ جارٍ تحميل مربع ' + sideLabel(W.w) + ' بدقة ' + W.h + ' م…'; an.side = W.w; renderAnalysisPanel(); }
         q = NC.utmSquare(at, W.w, W.h);
-        Z = await sfLoadDEM(q, 13);
+        Z = (await sfLoadDEM(q, 13)).Z;
         if (A !== an) return;
         await tick();
         const o = bsXY(q, at);
@@ -4965,7 +5039,7 @@
       if (last && last.spill === 'edge') {
         if (!X.q1) {
           X.q1 = NC.utmSquare(X.outLL, BS_WIN[1].w, BS_WIN[1].h);
-          X.Z1 = await sfLoadDEM(X.q1, 13);
+          X.Z1 = (await sfLoadDEM(X.q1, 13)).Z;
           if (A !== an) return;
           X.B1 = bsNext(X.Z1, X.q1, X.outLL, X.B0);
         }
@@ -5268,7 +5342,7 @@
     }
     const placemarks = [{ name: 'مركز التحليل', lat: A.center.lat, lng: A.center.lng, color: 'yellow' }];
     if (A.outletLL) placemarks.push({ name: 'أكبر نقطة تجمع لمياه الأمطار', lat: A.outletLL.lat, lng: A.outletLL.lng, color: 'blue' });
-    if (A.depList) A.depList.slice(0, 9).forEach((c, i) => placemarks.push({ name: 'منخفض مغلق ' + (i + 1) + ' · عمق ' + c.depth.toFixed(1) + ' م', lat: c.lat, lng: c.lng, color: 'blue' }));
+    if (A.depList) A.depList.slice(0, 9).forEach((c, i) => placemarks.push({ name: 'منخفض مغلق ' + (i + 1) + ' · عمق ' + c.depth.toFixed(1) + ' م' + (c.confirmed ? ' · مؤكد' : ''), lat: c.lat, lng: c.lng, color: 'blue' }));
     const s2note = A.s2 ? ' · طبقات Sentinel-2 من صورة بتاريخ ' + A.s2.f.properties.datetime.slice(0, 10) + ' (يحتوي بيانات Copernicus Sentinel معدّلة)' : '';
     const kml = NC.buildKML({ name: 'المهندس نرسيس — ' + (A.mode === 'geo' ? 'تحليل جيولوجي ' : 'تحليل ') + sideLabel(A.side), description: llText(A.center) + ' · ' + new Date().toLocaleString('ar') + s2note, overlays, placemarks });
     files.unshift({ name: 'doc.kml', data: enc(kml) });
@@ -5503,7 +5577,7 @@
       '<h3 style="font-size:15px">مصادر البيانات</h3><ul class="steps">' +
       '<li>صور الأقمار الصناعية: Esri World Imagery (Esri، Maxar، Earthstar Geographics).</li>' +
       '<li>الخرائط: OpenStreetMap وOpenTopoMap.</li>' +
-      '<li>الارتفاعات: Terrain Tiles على AWS Open Data (من Mapzen، تجمع SRTM وغيرها)، بدقة نحو 30 م في معظم المناطق.</li>' +
+      '<li>الارتفاعات: Copernicus DEM GLO-30 (رادار TanDEM-X، 2011 إلى 2015) عبر Microsoft Planetary Computer، ' + COP_CREDIT + '. وللمقارنة، أو إن تعذّر، Terrain Tiles على AWS Open Data (من Mapzen، تجمع SRTM وغيرها). الدقة نحو 30 م.</li>' +
       '<li>مؤشرا NDVI والرطوبة والطبقات الجيولوجية واستوديو الأقمار: صور Sentinel-2 من برنامج كوبرنيكوس الأوروبي (ESA)، عبر Earth Search من Element 84 على AWS Open Data. يحتوي بيانات Copernicus Sentinel معدّلة.</li>' +
       '<li>طرق الحساب الجيولوجي: نسب Sentinel-2 التي اقترحها van der Meer وزملاؤه (2014)، وتقنية كروستا (Crosta) لاختيار المكونات الرئيسية (Crósta وMoore 1989، Loughlin 1991)، وطريقة «الملء والطرح» لكشف المنخفضات المغلقة من نموذج الارتفاع.</li>' +
       '<li>صور الرادار: Sentinel-1 GRD من برنامج كوبرنيكوس الأوروبي (ESA)، عبر فهرس Microsoft Planetary Computer وخادم بياناته الذي يُسقط الصور على مربعك.</li>' +

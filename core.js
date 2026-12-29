@@ -331,9 +331,17 @@
   /* ---------- الارتفاعات (4–6) ---------- */
   const terrarium = (r, g, b) => r * 256 + g + b / 256 - 32768;
 
-  /** يأخذ صورة بلاطات الارتفاع الملصوقة ويعيد شبكة N×N فوق مربع مركاتور (بتكبير zd) */
+  /** يأخذ صورة بلاطات الارتفاع الملصوقة ويعيد شبكة N×N فوق مربع مركاتور (بتكبير zd)، أو يقرأ من mosaic.at(lat, lng) إن وُجدت */
   function sampleDEM(mosaic, box, N) {
-    const { w, h, data, ox, oy } = mosaic, E = new Float32Array(N * N);
+    const E = new Float32Array(N * N);
+    if (mosaic.at) {
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const ll = unproject(box.x0 + (i + 0.5) / N * (box.x1 - box.x0), box.y0 + (j + 0.5) / N * (box.y1 - box.y0), box.z);
+        E[j * N + i] = mosaic.at(ll.lat, ll.lng);
+      }
+      return E;
+    }
+    const { w, h, data, ox, oy } = mosaic;
     const elev = (x, y) => {
       x = clamp(x, 0, w - 1); y = clamp(y, 0, h - 1);
       const i = (y * w + x) * 4;
@@ -347,6 +355,84 @@
         elev(x0, y0 + 1) * (1 - fx) * fy + elev(x0 + 1, y0 + 1) * fx * fy;
     }
     return E;
+  }
+
+  /* ---------- نموذج الارتفاع Copernicus GLO-30: ملفات بمربعات درجة على شبكة ثانية قوسية ---------- */
+  /** اسم ملف Copernicus لمربع الدرجة الذي ركنه الجنوبي الغربي (lat0, lon0) */
+  function copItemId(lat0, lon0) {
+    const p = (v, n) => String(Math.abs(v)).padStart(n, '0');
+    return 'Copernicus_DSM_COG_10_' + (lat0 < 0 ? 'S' : 'N') + p(lat0, 2) + '_00_' + (lon0 < 0 ? 'W' : 'E') + p(lon0, 3) + '_00_DEM';
+  }
+  /**
+   * خطة قراءة الحدود b ({s, w, n, e}) على شبكة مراكزها كل k ثانية قوسية، بخلية هامش، مقسومة على ملفات الدرجة.
+   * مراكز الملف N33 E036 فوق خط العرض 33 حتى 34 ضمناً، ومن خط الطول 36 ضمناً إلى ما دون 37، كما في مرجعه الجغرافي.
+   * كل جزء مقطع بحجمه w × h صفه الأول شمالي، ويوضع في الشبكة عند الصف r0 والعمود c0.
+   */
+  function copPlan(b, k) {
+    const u = 3600 / k, i0 = Math.floor(b.w * u) - 1, i1 = Math.ceil(b.e * u) + 1, j0 = Math.floor(b.s * u) - 1, j1 = Math.ceil(b.n * u) + 1;
+    const cols = [], rows = [], parts = [];
+    for (let i = i0; i <= i1;) { const t = Math.floor(i * k / 3600), ib = Math.min(i1, Math.ceil((t + 1) * 3600 / k) - 1); cols.push([t, i, ib]); i = ib + 1; }
+    for (let j = j0; j <= j1;) { const t = Math.ceil(j * k / 3600) - 1, jb = Math.min(j1, Math.floor((t + 1) * 3600 / k)); rows.push([t, j, jb]); j = jb + 1; }
+    for (const [la, ja, jb] of rows) for (const [lo, ia, ib] of cols)
+      parts.push({ id: copItemId(la, lo), w: ib - ia + 1, h: jb - ja + 1, c0: ia - i0, r0: j1 - jb, bbox: [(ia - 0.5) / u, (ja - 0.5) / u, (ib + 0.5) / u, (jb + 0.5) / u] });
+    const W = i1 - i0 + 1, H = j1 - j0 + 1;
+    return { k, u, i0, j1, W, H, parts, Z: new Float32Array(W * H).fill(NaN) };
+  }
+  /** يضع مقطع npy (القيم، ثم قناع 0 أو 255 إن وُجد) في مكانه من الشبكة، ويعيد عدد القيم الصالحة */
+  function copPut(R, p, a) {
+    const [nb, h, w] = a.shape.length === 3 ? a.shape : [1].concat(a.shape);
+    if (h !== p.h || w !== p.w) throw new Error('مقطع Copernicus بحجم غير متوقع');
+    const n = w * h, m = nb > 1 ? a.data.subarray(n, 2 * n) : null;
+    let got = 0;
+    for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+      const v = a.data[r * w + c];
+      if ((!m || m[r * w + c] > 0) && v > -1000 && v < 9000) { R.Z[(p.r0 + r) * R.W + p.c0 + c] = v; got++; }
+    }
+    return got;
+  }
+  /** الارتفاع عند (lat, lng) استيفاءً خطياً بين أقرب أربع خلايا صالحة */
+  function copAt(R, lat, lng) {
+    const fx = lng * R.u - R.i0, fy = R.j1 - lat * R.u, x = Math.floor(fx), y = Math.floor(fy), ax = fx - x, ay = fy - y;
+    let s = 0, ws = 0;
+    const add = (xx, yy, w) => {
+      if (w <= 0 || xx < 0 || yy < 0 || xx >= R.W || yy >= R.H) return;
+      const v = R.Z[yy * R.W + xx];
+      if (v === v) { s += v * w; ws += w; }
+    };
+    add(x, y, (1 - ax) * (1 - ay)); add(x + 1, y, ax * (1 - ay)); add(x, y + 1, (1 - ax) * ay); add(x + 1, y + 1, ax * ay);
+    return ws > 1e-6 ? s / ws : NaN;
+  }
+  /** ملف NumPy ‎.npy بقيم float32 (الصيغتان 1 و2) */
+  function parseNpy(u8) {
+    if (u8[0] !== 0x93 || String.fromCharCode(...u8.subarray(1, 6)) !== 'NUMPY') throw new Error('ليس ملف npy');
+    const v = u8[6], dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), hl = v === 1 ? dv.getUint16(8, true) : dv.getUint32(8, true), o = v === 1 ? 10 : 12;
+    const hdr = new TextDecoder().decode(u8.subarray(o, o + hl));
+    if (!/'descr':\s*'<f4'/.test(hdr) || /'fortran_order':\s*True/.test(hdr)) throw new Error('صيغة npy غير مدعومة');
+    const shape = ((hdr.match(/'shape':\s*\(([^)]*)\)/) || [])[1] || '').split(',').filter(t => t.trim()).map(Number);
+    const n = shape.reduce((p, q) => p * q, 1), st = u8.byteOffset + o + hl;
+    if (o + hl + n * 4 > u8.length) throw new Error('ملف npy ناقص');
+    return { shape, data: new Float32Array(u8.buffer.slice(st, st + n * 4)) };
+  }
+  /** متوسط الفرق A − B وانحرافه على العقد التي فيها القيمتان */
+  function demDiff(A, B) {
+    let n = 0, s = 0, q = 0;
+    for (let i = 0; i < A.length; i++) { const d = A[i] - B[i]; if (d === d) { n++; s += d; q += d * d; } }
+    const mean = n ? s / n : NaN;
+    return { n, mean, sd: n ? Math.sqrt(Math.max(0, q / n - mean * mean)) : NaN };
+  }
+  /** يعلّم المنخفض مؤكداً (c.confirmed) إن كان في شبكة عمق النموذج الآخر منخفض مقبول ضمن rad خلية من أعمق موضع فيه */
+  function markConfirmed(comps, depthB, N, rad) {
+    let n = 0;
+    for (const c of comps) {
+      const cx = Math.floor(c.x), cy = Math.floor(c.y);
+      c.confirmed = false;
+      for (let dy = -rad; dy <= rad && !c.confirmed; dy++) for (let dx = -rad; dx <= rad; dx++) {
+        const x = cx + dx, y = cy + dy;
+        if (x >= 0 && y >= 0 && x < N && y < N && depthB[y * N + x] > 0) { c.confirmed = true; break; }
+      }
+      if (c.confirmed) n++;
+    }
+    return n;
   }
 
   /** ميل واتجاه وإضاءة تلية بطريقة Horn */
@@ -3731,7 +3817,7 @@
     kdTree, kdNearest, mergeCoincident, variogram, VGM_NAME, vgmAt, fitVariogram, krigeGrid, krigePoints, crossValidate, twiGrid,
     flowChildren, upstreamTouchesEdge, kirpichTc, scsRunoff, scsPeak, basinAnalysis, reservoirCurve, damFill,
     project, unproject, metersPerPixel, squareBox, zoomForSide, tilesForBox, TILE,
-    layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop,
+    layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop, copItemId, copPlan, copPut, copAt, parseNpy, demDiff, markConfirmed,
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
     crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,

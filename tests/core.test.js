@@ -221,3 +221,81 @@ test('التدرجات الإضافية: الطرفان من الجداول ال
   assert.deepEqual(r(P.rainbow(0)), [4, 0, 108]);
   assert.deepEqual(r(P.bands(0.1)), r(P.bands(0.29))); assert.deepEqual(r(P.bands(0.31)), [30, 130, 60]); assert.deepEqual(r(P.bands(0.95)), [120, 240, 255]);
 });
+
+test('Copernicus: اسم ملف الدرجة وخطة القراءة عبر حدود الملفات', () => {
+  assert.equal(NC.copItemId(33, 36), 'Copernicus_DSM_COG_10_N33_00_E036_00_DEM');
+  assert.equal(NC.copItemId(-1, -78), 'Copernicus_DSM_COG_10_S01_00_W078_00_DEM');
+  // مربع يعبر خط العرض 34 وخط الطول 37: أربعة أجزاء تغطي الشبكة بلا تداخل ولا فجوة
+  const R = NC.copPlan({ s: 33.98, n: 34.02, w: 36.98, e: 37.02 }, 1), seen = new Uint8Array(R.W * R.H);
+  assert.equal(R.parts.length, 4);
+  for (const p of R.parts) for (let r = 0; r < p.h; r++) for (let c = 0; c < p.w; c++) seen[(p.r0 + r) * R.W + p.c0 + c]++;
+  assert.ok(seen.every(v => v === 1));
+  // خط العرض 34 تماماً من ملف N33، وحد الملفين بينهما عند 34 ونصف ثانية
+  const n33 = R.parts.find(p => p.id.includes('N33_00_E036')), n34 = R.parts.find(p => p.id.includes('N34_00_E036'));
+  assert.ok(Math.abs(n33.bbox[3] - (34 + 0.5 / 3600)) < 1e-9 && Math.abs(n34.bbox[1] - (34 + 0.5 / 3600)) < 1e-9);
+  assert.ok(Math.abs(R.parts.find(p => p.id.includes('N33_00_E037')).bbox[0] - (37 - 0.5 / 3600)) < 1e-9);
+});
+
+test('Copernicus: تجميع الأجزاء ثم الاستيفاء يعيد مستوى مائلاً بدقة', () => {
+  const f = (lat, lng) => 500 + 1000 * (lat - 34) - 700 * (lng - 37);
+  for (const k of [1, 3]) {
+    const R = NC.copPlan({ s: 33.99, n: 34.01, w: 36.99, e: 37.01 }, k);
+    for (const p of R.parts) {
+      const d = new Float32Array(2 * p.w * p.h);
+      for (let r = 0; r < p.h; r++) for (let c = 0; c < p.w; c++) {
+        const lng = p.bbox[0] + (c + 0.5) * k / 3600, lat = p.bbox[3] - (r + 0.5) * k / 3600;
+        d[r * p.w + c] = f(lat, lng); d[p.w * p.h + r * p.w + c] = 255;
+      }
+      assert.equal(NC.copPut(R, p, { shape: [2, p.h, p.w], data: d }), p.w * p.h);
+    }
+    for (const [lat, lng] of [[34, 37], [33.9951, 37.0042], [34.0049, 36.9963]]) assert.ok(Math.abs(NC.copAt(R, lat, lng) - f(lat, lng)) < 0.02, k + ' ' + lat);
+    assert.ok(Number.isNaN(NC.copAt(R, 35, 37)));
+  }
+});
+
+test('Copernicus: القناع والخلايا الناقصة', () => {
+  const R = NC.copPlan({ s: 33.5, n: 33.5005, w: 36.5, e: 36.5005 }, 1), p = R.parts[0], n = p.w * p.h, d = new Float32Array(2 * n).fill(100);
+  d.fill(255, n); d[n] = 0; d[1] = -32767;
+  assert.equal(NC.copPut(R, p, { shape: [2, p.h, p.w], data: d }), n - 2);
+  assert.ok(Number.isNaN(R.Z[p.r0 * R.W + p.c0]) && Number.isNaN(R.Z[p.r0 * R.W + p.c0 + 1]));
+  // نقطة بين خلية ناقصة وأخرى صالحة تأخذ قيمة الصالحة
+  assert.ok(Math.abs(NC.copAt(R, (R.j1 - p.r0) / R.u, (R.i0 + p.c0 + 1.5) / R.u) - 100) < 1e-9);
+  assert.ok(Number.isNaN(NC.copAt(R, (R.j1 - p.r0) / R.u, (R.i0 + p.c0 + 0.5) / R.u)));
+  assert.throws(() => NC.copPut(R, p, { shape: [2, p.h + 1, p.w], data: new Float32Array(2 * n + 2 * p.w) }));
+});
+
+test('ملف npy بالصيغتين 1 و2', () => {
+  const mk = (v, descr) => {
+    const vals = [1.5, -2, 3.25, 4, 5, 6], o = v === 1 ? 10 : 12;
+    let h = "{'descr': '" + descr + "', 'fortran_order': False, 'shape': (2, 3), }";
+    h += ' '.repeat(63 - (o + h.length) % 64) + '\n';
+    const u = new Uint8Array(o + h.length + 24), dv = new DataView(u.buffer);
+    u.set([0x93, 78, 85, 77, 80, 89, v, 0]);
+    if (v === 1) dv.setUint16(8, h.length, true); else dv.setUint32(8, h.length, true);
+    u.set(new TextEncoder().encode(h), o);
+    vals.forEach((x, i) => dv.setFloat32(o + h.length + 4 * i, x, true));
+    return u;
+  };
+  for (const v of [1, 2]) { const a = NC.parseNpy(mk(v, '<f4')); assert.deepEqual(a.shape, [2, 3]); assert.deepEqual(Array.from(a.data), [1.5, -2, 3.25, 4, 5, 6]); }
+  assert.throws(() => NC.parseNpy(mk(1, '<f8')));
+  assert.throws(() => NC.parseNpy(mk(1, '<f4').subarray(0, 60)));
+  assert.throws(() => NC.parseNpy(new Uint8Array(20)));
+});
+
+test('الفرق بين نموذجين والمنخفضات المؤكدة', () => {
+  const d = NC.demDiff(Float32Array.from([10, 12, NaN, 14]), Float32Array.from([9, 10, 5, 11]));
+  assert.equal(d.n, 3); assert.ok(Math.abs(d.mean - 2) < 1e-9 && Math.abs(d.sd - Math.sqrt(2 / 3)) < 1e-9);
+  const N = 20, depth = new Float32Array(N * N); depth[5 * N + 7] = 1.5;
+  const comps = [{ x: 9.5, y: 6.5 }, { x: 15.5, y: 15.5 }];
+  assert.equal(NC.markConfirmed(comps, depth, N, 2), 1);
+  assert.ok(comps[0].confirmed && !comps[1].confirmed);
+  assert.equal(NC.markConfirmed(comps, depth, N, 1), 0);
+});
+
+test('sampleDEM من دالة ارتفاع بدل صورة البلاطات', () => {
+  const box = NC.squareBox({ lat: 33.3, lng: 36.2 }, 1000, 15), N = 8, E = NC.sampleDEM({ at: (lat, lng) => 100 * lat + lng }, box, N);
+  for (const [i, j] of [[0, 0], [7, 3], [4, 7]]) {
+    const ll = NC.unproject(box.x0 + (i + 0.5) / N * (box.x1 - box.x0), box.y0 + (j + 0.5) / N * (box.y1 - box.y0), box.z);
+    assert.ok(Math.abs(E[j * N + i] - (100 * ll.lat + ll.lng)) < 1e-3);
+  }
+});
