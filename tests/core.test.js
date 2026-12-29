@@ -402,10 +402,30 @@ test('سيرفر 2: الأشكال وفحص Track Cursor والمقطع العر
   assert.ok(ck('same') && ck('lw') && ck('dep') && ck('noise') && ck('edge') && ck('flat') && ck('wd') && !ck('rim'));
   assert.ok(!NC.akinciChecks(sh, pr, true, 2).find(c => c.k === 'same').ok, 'الشكل غائب عن المرحلة 2');
   assert.ok(!NC.akinciChecks(sh, pr, true, 5).find(c => c.k === 'noise').ok, 'عمق 3 م تحت ضجيج 5 م');
-  assert.equal(NC.akinciChecks(sh, pr, false, 0).length, 2, 'Z ليس ارتفاعاً: لا شروط عمق');
+  assert.equal(NC.akinciChecks(sh, pr, false, 0).length, 3, 'Z ليس ارتفاعاً: لا شروط عمق');
+  assert.equal(sh.core.kind, 'rect'); assert.ok(ck('core'));
   // خندق طويل: الطول أكثر من 4 أمثال العرض، فهو طريق أو مجرى لا هدف
   const T = base(); for (let x = 5; x < 55; x++) for (let y = 29; y <= 31; y++) T[y * G + x] = 10;
   const tr = NC.akinciShapes([T, T, T], G, 0.95, 4).shapes[0];
   assert.ok(tr.len / tr.wid > 4 && Math.abs(Math.sin(tr.ang)) < 1e-9);
   assert.ok(!NC.akinciChecks(tr, { ok: false }, false, 0).find(c => c.k === 'lw').ok);
+  assert.equal(tr.core.kind, 'long');
+});
+
+test('سيرفر 2: صنف قلب الشكل (مستطيل على المحاور أو مائل، دائري، بيضوي) والأشكال على حافة الشبكة', () => {
+  const G = 80, rnd = NC.seededRandom(9), base = () => Float64Array.from({ length: G * G }, () => rnd() * 0.01);
+  const one = paint => { const S = base(); for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) if (paint(x - 40, y - 40)) S[y * G + x] = 10; return NC.akinciShapes([S, S, S], G, 0.95, 4); };
+  const rot = (a, f) => (dx, dy) => f(dx * Math.cos(a) + dy * Math.sin(a), dy * Math.cos(a) - dx * Math.sin(a));
+  const k = f => one(f).shapes[0].core;
+  assert.equal(k((x, y) => Math.abs(x) <= 6 && Math.abs(y) <= 3).kind, 'rect');
+  const t = k(rot(Math.PI / 6, (u, v) => Math.abs(u) <= 10 && Math.abs(v) <= 5));
+  assert.equal(t.kind, 'tilt'); assert.ok(Math.abs(t.th - 30) <= 2 || Math.abs(t.th - 60) <= 2, 'زاوية المستطيل ' + t.th);
+  const d = k((x, y) => x * x + y * y <= 36);
+  assert.equal(d.kind, 'round'); assert.ok(d.R < 0.85 && d.E > 0.95 && d.ar < 1.1);
+  assert.equal(k(rot(0.4, (u, v) => (u / 12) ** 2 + (v / 5) ** 2 <= 1)).kind, 'oval');
+  assert.equal(k((x, y) => (x * x + y * y <= 64) && !(x > 0 && Math.abs(y) < 5)).kind, 'irr');
+  // شكل على حافة الشبكة لا يُعدّ، ويُحصى حتى يُنبَّه أن المسح لا يغطي الهدف كله
+  const S = new Float64Array(G * G); for (let y = 30; y < 40; y++) for (let x = 0; x < 6; x++) S[y * G + x] = 10;
+  const r = NC.akinciShapes([S, S, S], G, 0.95, 4);
+  assert.equal(r.shapes.length, 0); assert.equal(r.edge, 1);
 });

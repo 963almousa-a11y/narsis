@@ -706,9 +706,11 @@
     };
     const Z1 = zone(dev[0]), Z2 = zone(dev[1]), frac = (z, c) => c.px.reduce((t, p) => t + z.D[p], 0) / c.px.length;
     const out = [];
+    let edge = 0;
     for (const c of components(vis(L), G).comps) {
-      // الملاصق لحافة الشبكة (ضمن 3 عقد، نصف نافذة 7 × 7) أثرٌ لمدّ الحواف في الفلاتر
-      if (c.n < mc || c.x0 < 3 || c.y0 < 3 || c.x1 > G - 4 || c.y1 > G - 4) continue;
+      if (c.n < mc) continue;
+      // الملاصق لحافة الشبكة (ضمن 3 عقد، نصف نافذة 7 × 7) أثرٌ لمدّ الحواف في الفلاتر، أو هدفٌ لا تغطيه الشبكة كله
+      if (c.x0 < 3 || c.y0 < 3 || c.x1 > G - 4 || c.y1 > G - 4) { edge++; continue; }
       let sxx = 0, syy = 0, sxy = 0, pk = c.px[0];
       for (const p of c.px) { const dx = p % G - c.cx, dy = ((p / G) | 0) - c.cy; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; if (L.A[p] > L.A[pk]) pk = p; }
       const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy), ux = Math.cos(ang), uy = Math.sin(ang);
@@ -718,9 +720,36 @@
         if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b;
       }
       out.push({ n: c.n, cx: c.cx, cy: c.cy, px: pk % G, py: (pk / G) | 0, ang, len: a1 - a0 + 1, wid: b1 - b0 + 1, z: st[2][pk], sign: st[2][pk] >= L.md ? 1 : -1,
-        peak: L.A[pk], in1: frac(Z1, c), in2: frac(Z2, c), ch1: Z1.cov, ch2: Z2.cov });
+        peak: L.A[pk], in1: frac(Z1, c), in2: frac(Z2, c), ch1: Z1.cov, ch2: Z2.cov, core: akinciCore(c.px, L.A, pk, L.thr, G) });
     }
-    return { shapes: out.sort((a, b) => b.peak * Math.sqrt(b.n) - a.peak * Math.sqrt(a.n)), dev };
+    return { shapes: out.sort((a, b) => b.peak * Math.sqrt(b.n) - a.peak * Math.sqrt(a.n)), dev, edge };
+  }
+  /** قلب الشكل كما يقرؤه AKINCI («الشكل الذي قلبه مستطيل أو دائري هو المرشح»): الجزء المتصل بالذروة مما يتجاوز
+   *  منتصف المسافة بين حد الظهور والذروة. R امتلاء أفضل مستطيل محيط على الزوايا 0 إلى 89° وth زاويته بالدرجات،
+   *  وE امتلاء القطع الناقص المكافئ لعزوم العقد (كل عقدة مربع ضلعه 1: الدائرة 1 والمستطيل 3 ÷ π)، وar الطول ÷ العرض منها.
+   *  الصنف: small أقل من 6 عقد، long ممتد (ar > 4)، rect مستطيل على محاور الشبكة (R ≥ 0.85 وزاويته ضمن 10°)، tilt مستطيل مائل،
+   *  round دائري (E ≥ 0.9 وar ≤ 1.5)، oval بيضوي (E ≥ 0.9)، irr غير منتظم */
+  function akinciCore(px, A, pk, thr, G) {
+    const cut = thr + 0.5 * (A[pk] - thr), inC = new Set(px.filter(p => A[p] >= cut)), seen = new Set([pk]), st = [pk];
+    while (st.length) {
+      const p = st.pop(), x = p % G;
+      for (const q of [x > 0 ? p - 1 : -1, x < G - 1 ? p + 1 : -1, p - G, p + G]) if (inC.has(q) && !seen.has(q)) { seen.add(q); st.push(q); }
+    }
+    const P = [...seen].map(p => [p % G, (p / G) | 0]), n = P.length;
+    let mx = 0, my = 0, sxx = 1 / 12, syy = 1 / 12, sxy = 0, best = { R: 0, th: 0 };
+    for (const [x, y] of P) { mx += x / n; my += y / n; }
+    for (const [x, y] of P) { sxx += (x - mx) ** 2 / n; syy += (y - my) ** 2 / n; sxy += (x - mx) * (y - my) / n; }
+    const tr = sxx + syy, dt = Math.sqrt(Math.max(0, (sxx - syy) ** 2 / 4 + sxy * sxy)), l1 = tr / 2 + dt, l2 = Math.max(1e-12, tr / 2 - dt);
+    for (let t = 0; t < 90; t++) {
+      const a = t * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+      let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+      for (const [x, y] of P) { const u = x * c + y * s, v = y * c - x * s; if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v; }
+      const R = n / ((u1 - u0 + 1) * (v1 - v0 + 1));
+      if (R > best.R + 1e-9) best = { R, th: t };
+    }
+    const ar = Math.sqrt(l1 / l2), E = n / (4 * Math.PI * Math.sqrt(l1 * l2)), axis = Math.min(best.th, 90 - best.th) <= 10;
+    const kind = n < 6 ? 'small' : ar > 4 ? 'long' : best.R >= 0.85 ? (axis ? 'rect' : 'tilt') : E >= 0.9 ? (ar <= 1.5 ? 'round' : 'oval') : 'irr';
+    return { n, R: best.R, th: best.th, E, ar, kind };
   }
   /** المقطع العرضي لشكل على الشبكة الأصلية Z (G × G، خطوة h م)، عمودياً على محوره الطويل عبر مركزه، كما في دليل AKINCI
    *  (Profile على شبكة Kriging الأصلية لا المفلترة، بطول يدخل فيه من الجانبين أرض لا يشملها الشكل). sh بعقد شبكة Z نفسها.
@@ -753,7 +782,8 @@
   function akinciChecks(sh, pr, elev, noise) {
     const d = pr.ok && pr.low, c = [
       { k: 'same', ok: sh.in1 >= 0.5 && sh.in2 >= 0.5 && sh.in1 >= 2 * sh.ch1 && sh.in2 >= 2 * sh.ch2 },
-      { k: 'lw', ok: sh.len / sh.wid <= 4 }
+      { k: 'lw', ok: sh.len / sh.wid <= 4 },
+      { k: 'core', ok: !!sh.core && ['rect', 'tilt', 'round'].includes(sh.core.kind) }
     ];
     if (elev) c.push(
       { k: 'dep', ok: d && pr.rel > 1 },
@@ -4149,7 +4179,7 @@
     flowChildren, upstreamTouchesEdge, kirpichTc, scsRunoff, scsPeak, basinAnalysis, reservoirCurve, damFill,
     project, unproject, metersPerPixel, squareBox, zoomForSide, tilesForBox, TILE,
     layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop, copItemId, copPlan, copPut, copAt, parseNpy, demDiff, markConfirmed, wbReleases, wbChanges, wbMetaUrl, wbMetaParse, s2Stops,
-    akinciRunner, akinciChain, akinciShapes, akinciProfile, akinciChecks, akJitter, akinciStable, AK_STEPS, akDeriv, akConv3, akKirsch, akOrder, akMoment, akMedDiff, AK_FROW, AK_FCOL,
+    akinciRunner, akinciChain, akinciShapes, akinciCore, akinciProfile, akinciChecks, akJitter, akinciStable, AK_STEPS, akDeriv, akConv3, akKirsch, akOrder, akMoment, akMedDiff, AK_FROW, AK_FCOL,
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
     crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,

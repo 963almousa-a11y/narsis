@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.8';
+  const VERSION = '2.9';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -3659,10 +3659,12 @@
     });
     return cv;
   }
-  // paint(fx, fy) اختيارية: لون [r, g, b] لموضع الخلية (0 إلى 1 من الشبكة) يحل محل تدرج Z، أو null
-  function sf3D(an, k, W3, H3, paint) {
-    const S = an.sf, a = S.a, q = an.sq, Z0 = S.Z[S.v], G2 = k === 4 ? Math.min(q.G, 121) : 61, Z = NC.resampleGrid(Z0, q.G, G2), dn = SF_VARS[S.v].down;
-    if (a.clip) for (let i = 0; i < Z.length; i++) Z[i] = Math.min(a.hi, Math.max(a.lo, Z[i]));
+  // paint(fx, fy) اختيارية: لون [r, g, b] لموضع الخلية (0 إلى 1 من الشبكة) يحل محل تدرج Z، أو null؛
+  // وgr اختيارية: شبكة أخرى { Z, G, lo, hi, fmt } تُرسم بدل Z، قيمها مقصوصة إلى lo..hi (مراحل سيرفر 2 في الخرائط التسع)
+  function sf3D(an, k, W3, H3, paint, gr) {
+    const S = an.sf, a = S.a, q = an.sq, N0 = gr ? gr.G : q.G, G2 = k === 4 ? Math.min(N0, 121) : 61, Z = NC.resampleGrid(gr ? gr.Z : S.Z[S.v], N0, G2), dn = !gr && SF_VARS[S.v].down;
+    const lo = gr ? gr.lo : a.lo, hi = gr ? gr.hi : a.hi;
+    if (gr || a.clip) for (let i = 0; i < Z.length; i++) Z[i] = Math.min(hi, Math.max(lo, Z[i]));
     if (dn) for (let i = 0; i < Z.length; i++) Z[i] = -Z[i];
     const pr = NC.project3D(Z, G2, { az: SF_VIEWS[S.view].az, tilt: 30, height: a.rel }), bx = pr.box, padL = 120, padR = 20, padY = 34, rp = sfRampOf(SF_VARS[S.v], 's3d');
     const sc = Math.min((W3 - padL - padR) / (bx.x1 - bx.x0), (H3 - 2 * padY) / (bx.y1 - bx.y0));
@@ -3707,7 +3709,7 @@
     for (const lv of NC.contourLevels(pr.min, pr.max, tv)) {
       const yy = YB(cL) - (lv - pr.min) / rg * a.rel * Math.cos(Math.PI / 6) * sc;
       x.beginPath(); x.moveTo(ax - 8, yy); x.lineTo(ax, yy); x.stroke();
-      x.fillText(sfFmt(lv, dz), ax - 12, yy);
+      x.fillText(gr ? gr.fmt(lv) : sfFmt(lv, dz), ax - 12, yy);
     }
     // سهم الشمال على مستوى القاعدة
     const dir = (SF_VIEWS[S.view].az - 180) * Math.PI / 180, nx = -Math.sin(dir), ny = -Math.cos(dir) * Math.sin(Math.PI / 6), nl = Math.hypot(nx, ny) || 1;
@@ -4335,17 +4337,20 @@
       }
     });
   }
-  function sfCloseViewer() { const el = $('#sfv'); if (el) el.remove(); }
+  function sfCloseViewer() { const el = $('#sfv'); if (el) { if (el.dataset.url) URL.revokeObjectURL(el.dataset.url); el.remove(); } }
 
   /* ---------- سيرفر 2: خطوات AKINCI التراكمية على شبكة Z (NC.akinciRunner)، بثلاث طبقات ومقطع عرضي لكل شكل ---------- */
   // نطاقات حادة متناظرة حول الوسيط: الوسط أخضر باهت (الخلفية)، والأدنى أبيض فسماوي فأزرق فكحلي، والأعلى رمادي فأصفر فأحمر فأسود
   const SF2_AKC = [[16, 24, 92], [30, 90, 220], [70, 210, 240], [250, 250, 250], [196, 230, 190], [196, 230, 190], [205, 205, 205], [250, 220, 40], [215, 25, 30], [12, 12, 12]];
   const SF2_AK = t => SF2_AKC[Math.min(9, Math.max(0, Math.floor(t * 10)))];
   const SF2_PAL = [['akinci', 'نطاقات AKINCI']].concat(SF_PAL);
-  const SF2_L = [['bg', 'خلفية المرحلة 1'], ['s1', 'المرحلة 1'], ['s2', 'المرحلة 2'], ['s3', 'المرحلة 3'], ['ct', 'كنتور Z'], ['mk', 'الأشكال']];
+  const SF2_L = [['s1', 'المرحلة 1'], ['s2', 'المرحلة 2'], ['s3', 'المرحلة 3'], ['ct', 'كنتور Z'], ['mk', 'الأشكال']];
   const SF2_CK = { same: 'في المكان نفسه في المراحل الثلاث (Track Cursor)', lw: 'الطول لا يزيد على 4 أمثال العرض (ليس طريقاً ولا مجرى)', dep: 'منخفض أعمق من 1 م',
-    edge: 'ميل الحافة أشد من 100%', flat: 'قاع مستوٍ (انحراف وسطه أقل من 10% من العمق)', rim: 'حافة مرتفعة 0.2 إلى 1 م', wd: 'العرض ÷ العمق بين 0.5 و3' };
-  const sf2Look = { pal: store.get('sf2Pal', 'akinci'), hide: store.get('sf2Hide', 95), seq: store.get('sf2Seq', false), vis: Object.assign({ bg: true, s1: true, s2: true, s3: true, ct: true, mk: true }, store.get('sf2Vis', {})) };
+    edge: 'ميل الحافة أشد من 100%', flat: 'قاع مستوٍ (انحراف وسطه أقل من 10% من العمق)', rim: 'حافة مرتفعة 0.2 إلى 1 م', wd: 'العرض ÷ العمق بين 0.5 و3', core: 'قلبه مستطيل أو دائري (قاعدة AKINCI للمرشح)' };
+  const SF2_CORE = { rect: 'مستطيل', tilt: 'مستطيل مائل', round: 'دائري', oval: 'بيضوي', long: 'ممتد', irr: 'غير منتظم', small: 'أصغر من أن يُقرأ' };
+  // shortcut: Ambient ثابت 0.65، وسط 0.55 إلى 0.75 في فيديوهات AKINCI؛ معادلة Surfer الدقيقة للإضاءة لم نراجعها، فإن عُرفت تُستبدل معادلة f في sf2Img
+  const SF2_AMB = 0.65;
+  const sf2Look = { pal: store.get('sf2Pal', 'akinci'), hide: store.get('sf2Hide', 95), seq: store.get('sf2Seq', false), bg: store.get('sf2Bg', 10), vis: Object.assign({ s1: true, s2: true, s3: true, ct: true, mk: true }, store.get('sf2Vis', {})) };
   // الفرق المغلق في المقطع؛ وأقل من 5 سم يعني أن الشكل المفلتر يقع هنا على سطح مائل أو مستوٍ
   const sf2Rel = (pr, u, num) => !pr.ok ? 'خارج المربع' : pr.rel < 0.05 ? 'بلا فرق في المقطع' : (pr.low ? 'منخفض ' : 'مرتفع ') + num(pr.rel) + u;
   // شروط العمق للارتفاع بالمتر فقط؛ وأصغر عمق يُعتد به 2 م لنموذج 30 م، أو 3 أمثال خطأ التحقق المتقاطع للقراءات إن كان أكبر
@@ -4356,17 +4361,18 @@
   const sf2ClrA = t => { const c = sfLook.clr.alpha; return c ? (sfLook.clr.afn || (sfLook.clr.afn = NC.ramp(c.map(([q, v]) => [q, v, v, v]))))(t)[0] : 1; };
   const sf2Num = v => !Number.isFinite(v) ? '—' : Math.abs(v) >= 1e5 || (v && Math.abs(v) < 1e-3) ? v.toExponential(2) : sfFmt(v, 3);
   const sf2Sig = K => K.sig === 0.01 ? '1 سم' : '0.1% من انحراف Z';
-  // صورة المرحلة k (0 إلى 2) في فضاء الشبكة: تظليل تلّي، والخلفية المخفية شفافة بحافة ناعمة، فالظاهر هو ما يُعدّ شكلاً؛
-  // و«خلفية المرحلة 1» ترسم المرحلة 1 كاملة كصفحة AKINCI (نطاقا الوسط أخضر باهت)
-  function sf2Img(K, k, R) {
-    const full = k === 0 && sf2Look.vis.bg, G = K.G, St = K.out[k], d = K.dev[k], rp = sf2Ramp(), clr = sf2Clr(), hs = NC.hillshadeGrid(St, G, K.h, K.zf[k]), at = (P, gx, gy) => NC.bilinearAt(P, G, G, gx, gy);
+  // صورة المرحلة k (0 إلى 2) في فضاء الشبكة: تظليل تلّي، والخلفية المخفية تظهر بنسبة «ظهور الخلفية» فقط (الخطوة 8: 2.6 إلى 15.2% عند AKINCI)
+  // بحافة ناعمة، فالظاهر كاملاً هو ما يُعدّ شكلاً؛ وfull ترسم المرحلة كاملة كما يفتحها تطبيق AKINCI قبل الشفافية (الخرائط التسع)
+  function sf2Img(K, k, R, full) {
+    const b = full ? 1 : sf2Look.bg / 100, G = K.G, St = K.out[k], d = K.dev[k], rp = sf2Ramp(), clr = sf2Clr(), hs = NC.hillshadeGrid(St, G, K.h, K.zf[k]), at = (P, gx, gy) => NC.bilinearAt(P, G, G, gx, gy);
     const mn = K.mm[k][0], rg = (K.mm[k][1] - mn) || 1, sp = K.span[k], w = 0.15 * d.thr || 1e-12;
     // ملف ‎.clr بمواضع نسبةً من مجال القيم كما في Surfer، والتدرجات الأخرى متناظرة حول الوسيط
     const tOf = clr ? v => (v - mn) / rg : v => 0.5 + (v - d.md) / (2 * sp);
     return sfRaster(G, R, (gx, gy) => {
-      const a = full ? 1 : Math.min(1, (at(d.A, gx, gy) - d.thr) / w);
+      const a = b + (1 - b) * Math.max(0, Math.min(1, (at(d.A, gx, gy) - d.thr) / w));
       if (!(a > 0)) return null;
-      const t = Math.min(1, Math.max(0, tOf(at(St, gx, gy)))), c = rp(t), f = 0.45 + 0.75 * at(hs, gx, gy), o = a * (clr ? sf2ClrA(t) : 1);
+      // الأرض المستوية بلونها (الظل فيها 0.707)، والمنحدر المقابل للضوء أفتح، والمعاكس يعتم حتى Ambient
+      const t = Math.min(1, Math.max(0, tOf(at(St, gx, gy)))), c = rp(t), f = SF2_AMB + (1 - SF2_AMB) * at(hs, gx, gy) / Math.SQRT1_2, o = a * (clr ? sf2ClrA(t) : 1);
       return o < 0.004 ? null : [c[0] * f, c[1] * f, c[2] * f, 255 * o];
     });
   }
@@ -4378,7 +4384,7 @@
   // الأشكال (أقوى 12) ومقطع كلٍّ منها على شبكة Z الأصلية؛ ومعها المقطع نفسه في SRTM المستقل حين يكون Copernicus هو المعتمد
   function sf2Shapes(an, K) {
     const S = an.sf, q = an.sq, f = (q.G - 1) / (K.G - 1), Zo = S.Z[S.v], hide = sf2Look.hide / 100, r = NC.akinciShapes(K.out, K.G, hide, 4);
-    K.dev = r.dev; K.sel = null; K.nAll = r.shapes.length; K.elev = sf2Elev(S); K.noise = sf2Noise(S);
+    K.dev = r.dev; K.sel = null; K.nAll = r.shapes.length; K.edge = r.edge; K.elev = sf2Elev(S); K.noise = sf2Noise(S);
     K.stab = NC.akinciStable(K.out[2], K.jit, hide);
     K.shapes = r.shapes.slice(0, 12).map(sh => {
       const g = { cx: sh.cx * f, cy: sh.cy * f, ang: sh.ang, wid: sh.wid * f, len: sh.len * f }, pr = NC.akinciProfile(Zo, q.G, q.h, g), ck = NC.akinciChecks(sh, pr, K.elev, K.noise);
@@ -4502,11 +4508,20 @@
       (pr.low ? 'منخفض عمقه ' : 'مرتفع علوّه ') + '<b>' + n(pr.rel, pr.rel < 10 ? 2 : 1) + u + '</b> ' + (pr.low ? 'تحت أخفض حافتيه' : 'فوق أعلى جانبيه')) + ' · عرضه ' + n(pr.wid, 0) + ' م' +
       (K.elev ? ' · ميل الجانبين ' + n(pr.SL, 0) + '% و' + n(pr.SR, 0) + '%' + (pr.low ? ' · تسطّح القاع ' + n(pr.flat, 2) + ' · الحافة ' + n(pr.rim, 2) + ' م' : '') : '') + '</p>';
     if (s.prS && s.prS.ok) h += '<p class="note">المقطع نفسه في نموذج SRTM المستقل (عام 2000): ' + sf2Rel(s.prS, ' م', v => n(v, 2)) + '.</p>';
-    h += '<ul class="sf2ck">' + s.ck.map(c => '<li class="' + (c.ok ? 'y' : 'n') + '">' + (c.ok ? '✓ ' : '✗ ') + (c.k === 'noise' ? 'الفرق في المقطع لا يقل عن ' + n(K.noise) + ' م (ضجيج المصدر)' : SF2_CK[c.k]) + '</li>').join('') + '</ul>';
+    h += sf2CoreText(s.core) + '<ul class="sf2ck">' + s.ck.map(c => '<li class="' + (c.ok ? 'y' : 'n') + '">' + (c.ok ? '✓ ' : '✗ ') + (c.k === 'noise' ? 'الفرق في المقطع لا يقل عن ' + n(K.noise) + ' م (ضجيج المصدر)' : SF2_CK[c.k]) + '</li>').join('') + '</ul>';
     if (!K.elev) h += '<p class="note">شروط العمق والميل تخص الارتفاع بالمتر، وZ هنا ' + esc(SF_VARS[S.v].name) + '.</p>';
     return h;
   }
-  const sf2Acts = ok => '<div class="acts"><button class="btn sm" data-act="sf2Png"' + (ok ? '' : ' disabled') + '>حفظ صفحة سيرفر 2</button><button class="btn sm ghost" data-act="sf2Kmz"' + (ok ? '' : ' disabled') + '>KMZ للطبقات</button>' +
+  // قراءة القلب بقاعدة AKINCI، مع ما وجدناه: المستطيل على محاور الشبكة تصنعه نوافذ 7 × 7 المربعة، والمائل لم يظهر في الضجيج
+  function sf2CoreText(c) {
+    if (!c) return '';
+    const n = v => '<span class="ltr">' + v + '</span>', tilt = Math.min(c.th, 90 - c.th);
+    return '<p>قلب الشكل: <b>' + SF2_CORE[c.kind] + '</b>' + (c.kind === 'small' ? ' (أقل من 6 عقد).' : ' · امتلاء أفضل مستطيل ' + n(Math.round(c.R * 100) + '%') + ' · الطول ÷ العرض ' + n(sfFmt(c.ar, 1)) + ' · ' + n(c.n) + ' عقدة.') +
+      (c.kind === 'rect' ? ' على محاور الشبكة: في اختبارنا جاءت كل المستطيلات من الضجيج العشوائي على هذه المحاور، فنوافذ الفلاتر المربعة تصنع هذا الشكل.' :
+        c.kind === 'tilt' ? ' مائل ' + n(tilt + '°') + ' عن محاور الشبكة: لم يظهر قلب كهذا في 283 قلباً من الضجيج، فهو أجدر بالنظر، وقد يكون بناءً أو حقلاً أو طريقاً.' :
+        c.kind === 'round' ? ' والقلوب الدائرية ظهرت في الضجيج بقدر الأرض أو أكثر.' : '') + '</p>';
+  }
+  const sf2Acts = ok => '<div class="acts"><button class="btn sm" data-act="sf2Png"' + (ok ? '' : ' disabled') + '>حفظ صفحة سيرفر 2</button><button class="btn sm ghost" data-act="sf2Nine"' + (ok ? '' : ' disabled') + '>الخرائط التسع</button><button class="btn sm ghost" data-act="sf2Kmz"' + (ok ? '' : ' disabled') + '>KMZ للطبقات</button>' +
     '<button class="btn sm ghost" data-act="aSave">حفظ كموقع</button><button class="btn sm ghost" data-act="sfHelp">شرح الطبقات والمعادلات</button></div>';
   function sf2Html(an) {
     const S = an.sf, K = an.sf2, L2 = sf2Look, u = sfUnit(an) ? ' ' + sfUnit(an) : '';
@@ -4516,6 +4531,7 @@
       SF2_PAL.map(([v, l]) => '<option value="' + v + '"' + (L2.pal === v ? ' selected' : '') + (v === 'clr' && !sfLook.clr ? ' disabled' : '') + '>' + (v === 'clr' && sfLook.clr ? 'ملف ' + esc(sfLook.clr.name) : l) + '</option>').join('') +
       '</select><button class="btn sm ghost" data-act="sfClr">ملف ‎.clr</button></div>' +
       '<div class="opac"><span>يُخفى من كل طبقة</span><input type="range" min="50" max="99" step="1" value="' + L2.hide + '" data-input="sf2Hide" aria-label="نسبة ما يُخفى من مساحة كل طبقة"><span class="ltr">' + L2.hide + '%</span></div>' +
+      '<div class="opac"><span>ظهور الخلفية</span><input type="range" min="0" max="30" step="1" value="' + L2.bg + '" data-input="sf2Bg" aria-label="نسبة ظهور الجزء المخفي من كل طبقة، وعند AKINCI بين 2.6 و15.2%"><span class="ltr">' + L2.bg + '%</span></div>' +
       '<div class="sf2l" role="group" aria-label="الطبقات الظاهرة على الخريطة">' + SF2_L.map(([id, l]) => '<label><input type="checkbox" data-input="sf2Vis" data-v="' + id + '"' + (L2.vis[id] ? ' checked' : '') + '>' + l + '</label>').join('') + '</div>';
     if (!K || !K.jit) {
       const R = K && K.R, f = R ? (K.ph * R.total + R.done) / (2 * R.total) : 0;
@@ -4535,8 +4551,11 @@
           sf2Rel(pr, u, v => '<span class="ltr">' + sfFmt(v, v < 10 ? 1 : 0) + '</span>') + '<small>الشروط ' + n + ' من ' + s.ck.length + (s.ok ? ' ✓' : '') + '</small></button>'; }).join('') + '</div>';
       if (K.sel != null) h += sf2Detail(an, K, K.shapes[K.sel]);
     }
+    if (K.edge) h += '<p class="note">على حافة المربع أشكال لم تُعدّ (عددها <span class="ltr">' + K.edge + '</span>): قد تكون أثراً لمدّ الحواف في الفلاتر، أو هدفاً لا يغطيه المربع كله، كما في الفيديو G حين لم يغطِّ المسح قطر التل. إن كان ما تبحث عنه هناك فحرّك المربع أو كبّره حتى يقع في وسطه.</p>';
     return h + '<p class="note">قيمة Z في شريط Surfer السفلي التي يسميها AKINCI عمقاً هي قيمة الطبقة المفلترة بلا وحدة، لا أمتار. والعمق بالمتر هنا من المقطع العرضي على شبكة Z الأصلية، ويصف شكل سطح الأرض لا ما تحت التراب.</p>' +
-      '<p class="note">في اختبارنا على SRTM حقيقي وعلى ضجيج عشوائي ظهرت أشكال في الضجيج بقدر ما ظهرت في الأرض، واجتاز كثير منها «المكان نفسه» لأن كل مرحلة مأخوذة من التي قبلها. ونموذج 30 م لا يرى أجساماً عرضها 2 إلى 6 م. النتائج فرضيات، والحفر بلا ترخيص مخالف للقانون.</p></div>' + sf2Acts(true);
+      '<p class="note">في اختبارنا على SRTM حقيقي وعلى ضجيج عشوائي ظهرت أشكال في الضجيج بقدر ما ظهرت في الأرض، واجتاز كثير منها «المكان نفسه» لأن كل مرحلة مأخوذة من التي قبلها. ونموذج 30 م لا يرى أجساماً عرضها 2 إلى 6 م. النتائج فرضيات، والحفر بلا ترخيص مخالف للقانون.</p>' +
+      '<p class="note">قاعدة «القلب المستطيل أو الدائري هو المرشح»: في 12 مربعاً من Copernicus (960 م) كان 53% من قلوب الأرض مرشحاً بها، وفي 60 حقلاً من الضجيج 64 إلى 68%، فهي لا تفرّق بين الأرض والضجيج. ' +
+      'والشكل فوق جدار أو برج قائم («التوافق مع البناء») هو البناء نفسه: Copernicus نموذج سطح يقيس أسطح المباني، وصورة القمر ترى الجدار، فالتوافق لا يدل على شيء تحته.</p></div>' + sf2Acts(true);
   }
   // صفحة سيرفر 2: الطبقات المكدّسة فوق صورة القمر بمحاور UTM، والخطوات، وجدول الأشكال، والسطح الأصلي ثلاثي الأبعاد وعليه ألوان المرحلة 3
   function sf2Sheet(an, K) {
@@ -4546,7 +4565,7 @@
     const T = (t, X, Y, s, o) => { o = o || {}; x.font = (o.b ? 'bold ' : '') + s + 'px ' + SF_FONT; x.direction = o.rtl ? 'rtl' : 'ltr'; x.textAlign = o.al || (o.rtl ? 'right' : 'left'); x.textBaseline = 'alphabetic'; x.fillStyle = o.c || '#1b2430'; x.fillText(t, X, Y); return x.measureText(t).width; };
     const Ln = (t, Y, o) => { x.font = '21px ' + SF_FONT; const w = x.measureText(t).width; T(t, o && o.ltr ? 60 : R0, Y, w > R0 - 70 ? Math.max(14, 21 * (R0 - 70) / w) : 21, Object.assign({ rtl: !(o && o.ltr), c: '#3b4654' }, o)); };
     T('المهندس نرسيس · سيرفر 2 (خطوات AKINCI)', R0, 62, 24, { rtl: 1, b: 1, c: '#8a6d1f' });
-    T(vis.bg && vis.s1 ? 'المراحل الثلاث على خلفية المرحلة 1' : 'المراحل الثلاث فوق صورة القمر', R0, 114, 42, { rtl: 1, b: 1, c: '#111' });
+    T('المراحل الثلاث فوق صورة القمر', R0, 114, 42, { rtl: 1, b: 1, c: '#111' });
     T('Z: ' + sfTitle(an) + ' · مربع ' + sideLabel(an.side) + ' · شبكة ' + sfIso(K.G + ' × ' + K.G) + ' عقدة كل ' + sfIso(sfFmt(K.h, 1)) + ' م · ' + (K.seq ? 'القراءة الحرفية' : 'القراءة الثابتة'), R0, 160, 24, { rtl: 1, c: '#3b4654' });
     T('WGS 84 / UTM ' + q.zone + (q.south ? 'S' : 'N') + ' (EPSG:' + q.epsg + ')    ' + llText(an.center, 5) + '    ' + new Date().toISOString().slice(0, 10), 60, 202, 21, { c: '#5b6675' });
     x.fillStyle = '#d9dee4'; x.fillRect(60, 222, SF_W - 120, 2);
@@ -4568,25 +4587,26 @@
     Ln('الخطوات كما في فيديو AKINCI، وكل خطوة تأخذ ناتج التي قبلها («آخر Color Relief-out.grd»):', y); y += 34;
     for (const st of [1, 2, 3]) { Ln('Stage ' + st + ': ' + NC.AK_STEPS.filter(s => s.st === st || (st === 1 && !s.st)).map(s => s.n + (s.md ? ' ×' + s.md : '')).join(' → '), y, { ltr: 1 }); y += 34; }
     Ln(K.seq ? 'Median Difference × N حرفياً: كل مرة على ناتج السابقة (Y ← Y − وسيط Y)' : 'Median Difference × N ثابتاً: الوسيط مكرر N مرة (أو حتى يثبت) ثم يُطرح من مدخل الخطوة (Y − وسيطᴺ Y)', y); y += 34;
-    Ln('ثبات الأشكال ' + sfIso(Math.round(K.stab * 100) + '%') + ' بعد ضجيج ' + sf2Sig(K) + ' · الظاهر من كل طبقة أقوى ' + sfIso((100 - sf2Look.hide) + '%') + ' من مساحتها · الأشكال من 4 عقد فأكثر بعيداً عن حافة المربع', y); y += 34;
+    Ln('ثبات الأشكال ' + sfIso(Math.round(K.stab * 100) + '%') + ' بعد ضجيج ' + sf2Sig(K) + ' · الظاهر من كل طبقة أقوى ' + sfIso((100 - sf2Look.hide) + '%') + ' من مساحتها، والخلفية تظهر بنسبة ' + sfIso(sf2Look.bg + '%') + ' · Ambient ' + sfIso(String(SF2_AMB)), y); y += 34;
+    Ln('الأشكال من 4 عقد فأكثر بعيداً عن حافة المربع' + (K.edge ? ' · على الحافة ' + sfIso(String(K.edge)) + ' لم تُعدّ: إن كان الهدف هناك فحرّك المربع أو كبّره حتى يغطيه كله' : ''), y); y += 34;
     if (K.shapes.length) {
       y += 10;
-      const cols = [R0, R0 - 60, R0 - 260, R0 - 400, R0 - 540, R0 - 740, R0 - 900, R0 - 1090];
-      ['#', 'المقطع', 'العرض', 'الطول', 'المرحلة 3', 'الشروط', 'Easting', 'Northing'].forEach((t, i) => T(t, cols[i], y, 19, { rtl: 1, b: 1, c: '#111' }));
+      const cols = [R0, R0 - 60, R0 - 260, R0 - 440, R0 - 600, R0 - 780, R0 - 920, R0 - 1100];
+      ['#', 'المقطع', 'الأبعاد', 'القلب', 'المرحلة 3', 'الشروط', 'Easting', 'Northing'].forEach((t, i) => T(t, cols[i], y, 19, { rtl: 1, b: 1, c: '#111' }));
       y += 10; x.fillStyle = '#c8cfd6'; x.fillRect(cols[7] - 200, y, R0 - cols[7] + 200, 1.5); y += 30;
       K.shapes.forEach((s, i) => {
         const pr = s.pr;
         T(String(i + 1), cols[0], y, 19, { rtl: 1, c: '#111' });
         T(sf2Rel(pr, u, v => sfIso(sfFmt(v, v < 10 ? 2 : 1))), cols[1], y, 19, { rtl: 1, c: pr.ok && pr.low && pr.rel >= 0.05 ? '#123c96' : '#222' });
-        T(sfIso(sfFmt(s.wid * K.h, 0)) + ' م', cols[2], y, 19, { rtl: 1, c: '#222' });
-        T(sfIso(sfFmt(s.len * K.h, 0)) + ' م', cols[3], y, 19, { rtl: 1, c: '#222' });
+        T(sfIso(sfFmt(s.len * K.h, 0) + ' × ' + sfFmt(s.wid * K.h, 0)) + ' م', cols[2], y, 19, { rtl: 1, c: '#222' });
+        T(s.core ? SF2_CORE[s.core.kind] : '—', cols[3], y, 19, { rtl: 1, c: '#222' });
         T(sf2Num(s.z), cols[4], y, 19, { al: 'right', c: '#222' });
         T(sfIso(s.ck.filter(c => c.ok).length + ' / ' + s.ck.length) + (s.ok ? ' ✓' : ''), cols[5], y, 19, { rtl: 1, c: s.ok ? '#00845a' : '#222' });
         T(sfFmt(s.E, 0), cols[6], y, 19, { al: 'right', c: '#222' });
         T(sfFmt(s.N, 0), cols[7], y, 19, { al: 'right', c: '#222' });
         y += 30;
       });
-      Ln('الشروط من دليل AKINCI: المكان نفسه في المراحل الثلاث، والطول لا يزيد على 4 أمثال العرض' + (K.elev ? '، وعمق المقطع فوق 1 م وفوق ضجيج المصدر ' + sfIso(sfFmt(K.noise, 1)) + ' م،' : '.'), y + 6); y += 34;
+      Ln('الشروط من دليل AKINCI: المكان نفسه في المراحل الثلاث، والطول لا يزيد على 4 أمثال العرض، والقلب مستطيل أو دائري' + (K.elev ? '، وعمق المقطع فوق 1 م وفوق ضجيج المصدر ' + sfIso(sfFmt(K.noise, 1)) + ' م،' : '.'), y + 6); y += 34;
       if (K.elev) { Ln('وميل الحافة فوق 100%، وقاع مستوٍ، وحافة 0.2 إلى 1 م، والعرض ÷ العمق 0.5 إلى 3. «بلا فرق» يعني أن القاع ليس أخفض من الحافتين.', y + 6); y += 34; }
       y += 10;
     } else { Ln('لا يبقى في المرحلة 3 شكل من 4 عقد فأكثر بعيداً عن حافة المربع.', y); y += 34; }
@@ -4608,6 +4628,62 @@
     sfFree(cv);
     return out;
   }
+  // الخرائط التسع كما يفتحها تطبيق AKINCI (الفيديو A): لكل مرحلة Color Relief كاملة وكنتور وسطح ثلاثي الأبعاد، على صفحة بيضاء قبل شفافية الخلفية
+  function sf2NineSheet(an, K) {
+    const C = 600, gap = 30, mx = 40, W = 2 * mx + 3 * C + 2 * gap, top = 250, rowH = C + 76, cv = sfCanvas(W, top + 3 * rowH + 70), x = cv.getContext('2d'), R0 = W - mx, G = K.G, rp = sf2Ramp(), clr = sf2Clr();
+    x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height);
+    const T = (t, X, Y, s, o) => { o = o || {}; x.font = (o.b ? 'bold ' : '') + s + 'px ' + SF_FONT; x.direction = o.rtl ? 'rtl' : 'ltr'; x.textAlign = o.al || (o.rtl ? 'right' : 'left'); x.textBaseline = 'alphabetic'; x.fillStyle = o.c || '#1b2430'; x.fillText(t, X, Y); };
+    T('المهندس نرسيس · سيرفر 2 (خطوات AKINCI)', R0, 56, 24, { rtl: 1, b: 1, c: '#8a6d1f' });
+    T('الخرائط التسع: لكل مرحلة Color Relief وKontur وسطح ثلاثي الأبعاد', R0, 106, 40, { rtl: 1, b: 1, c: '#111' });
+    T('Z: ' + sfTitle(an) + ' · مربع ' + sideLabel(an.side) + ' · شبكة ' + sfIso(K.G + ' × ' + K.G) + ' عقدة · ' + (K.seq ? 'القراءة الحرفية' : 'القراءة الثابتة') + ' · المراحل كاملة قبل شفافية الخلفية، وقيمها بلا وحدة', R0, 150, 22, { rtl: 1, c: '#3b4654' });
+    x.fillStyle = '#d9dee4'; x.fillRect(mx, 172, W - 2 * mx, 2);
+    const colX = c => R0 - (c + 1) * C - c * gap;
+    ['Color Relief (2D)', 'Kontur', '3D Surface'].forEach((t, c) => T(t, colX(c) + C / 2, 222, 26, { al: 'center', b: 1, c: '#111' }));
+    for (let k = 0; k < 3; k++) {
+      const y0 = top + k * rowH, St = K.out[k], md = K.dev[k].md, sp = K.span[k], at = (gx, gy) => NC.bilinearAt(St, G, G, gx, gy);
+      const tOf = v => Math.min(1, Math.max(0, clr ? (v - K.mm[k][0]) / ((K.mm[k][1] - K.mm[k][0]) || 1) : 0.5 + (v - md) / (2 * sp)));
+      T('المرحلة ' + (k + 1) + ': ' + NC.AK_STEPS.filter(s => s.st === k + 1).map(s => s.n + (s.md ? ' ×' + s.md : '')).join(' → '), R0, y0 + 30, 22, { rtl: 1, b: 1, c: '#3b4654' });
+      const im = sf2Img(K, k, C, true);
+      x.drawImage(im, colX(0), y0 + 50); sfFree(im);
+      // الكنتور على المجال نفسه للألوان (الوسيط ± نصف المدى)، والرئيسي كل خامس خط
+      const iv = NC.niceInterval(2 * sp, 12), lv = NC.contourLevels(md - sp, md + sp, iv), ct = sfCanvas(C, C), cx = ct.getContext('2d');
+      cx.fillStyle = '#fff'; cx.fillRect(0, 0, C, C);
+      sfLines(cx, NC.chainIsolines(NC.isolines(St, G, lv)), C / (G - 1), l => { const c = rp(tOf(l)).map(v => v * 0.7); return Math.round(l / iv) % 5 === 0 ? { w: 1.8, c: rgb(c) } : { w: 0.9, c: rgb(c) }; });
+      x.drawImage(ct, colX(1), y0 + 50); sfFree(ct);
+      const pic = sf3D(an, 4, C, C, (fx, fy) => rp(tOf(at(fx * (G - 1), fy * (G - 1)))), { Z: St, G, lo: md - sp, hi: md + sp, fmt: sf2Num });
+      x.drawImage(pic, colX(2), y0 + 50); sfFree(pic);
+      x.strokeStyle = '#59636e'; x.lineWidth = 1.5;
+      for (const c of [0, 1]) x.strokeRect(colX(c) + 0.5, y0 + 50.5, C - 1, C - 1);
+    }
+    const yF = top + 3 * rowH + 30;
+    T('تصف هذه الخرائط سطح الأرض فقط، ولا تكشف ما تحت الأرض. وقيمها مرشّحة بلا وحدة، وليست عمقاً.', R0, yF, 21, { rtl: 1, b: 1, c: '#8a2a1f' });
+    T('narsis · ' + new Date().toISOString().slice(0, 10), mx, yF, 18, { c: '#8a96a3' });
+    return cv;
+  }
+  async function sf2Nine() {
+    const an = A, K = an && an.sf2;
+    if (!K || !K.ov) return;
+    toast('جارٍ رسم الخرائط التسع…', 2500);
+    await tick();
+    if (A !== an || an.sf2 !== K) return;
+    const cv = sf2NineSheet(an, K), blob = await sfBlob(cv);
+    sfFree(cv);
+    if (!blob) { toast('المتصفح لم يُنشئ الصورة.'); return; }
+    sfCloseViewer();
+    const el = document.createElement('div'), url = el.dataset.url = URL.createObjectURL(blob);
+    el.id = 'sfv'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'الخرائط التسع');
+    el.innerHTML = '<div class="v3top"><b>سيرفر 2 · الخرائط التسع</b><button class="x" data-sv="close" aria-label="إغلاق">' + I.close + '</button></div>' +
+      '<div class="sfvb"><img src="' + url + '" alt="لكل مرحلة من الثلاث: Color Relief وكنتور وسطح ثلاثي الأبعاد"></div>' +
+      '<div class="v3bar"><button class="chip" data-sv="zoom">تكبير</button><button class="chip" data-sv="png">حفظ الصورة</button></div>';
+    document.body.appendChild(el);
+    el.addEventListener('click', e => {
+      const b = e.target.closest('[data-sv]');
+      if (!b) { if (e.target.tagName === 'IMG') el.classList.toggle('zoom'); return; }
+      if (b.dataset.sv === 'close') sfCloseViewer();
+      else if (b.dataset.sv === 'zoom') el.classList.toggle('zoom');
+      else saveFile(blob, 'narsis-surfer2-9maps-' + stamp() + '.png');
+    });
+  }
   async function sf2Png() {
     const an = A, K = an && an.sf2;
     if (!K || !K.ov) return;
@@ -4625,10 +4701,10 @@
     for (const id of ['s1', 's2', 's3', 'ct']) {
       const o = K.ov[id], name = 'layers/surfer2_' + id + '.png';
       files.push({ name, data: new Uint8Array(await o.blob.arrayBuffer()) });
-      overlays.push({ name: nm[id], href: name, bounds: o.b, visible: !!sf2Look.vis[id], description: id === 'ct' ? 'كنتور شبكة Z الأصلية' : id === 's1' && sf2Look.vis.bg ? 'المرحلة 1 كاملة بخلفيتها، وقيمها بلا وحدة' : 'أقوى ' + (100 - sf2Look.hide) + '% من مساحة الطبقة، وقيمها بلا وحدة' });
+      overlays.push({ name: nm[id], href: name, bounds: o.b, visible: !!sf2Look.vis[id], description: id === 'ct' ? 'كنتور شبكة Z الأصلية' : 'أقوى ' + (100 - sf2Look.hide) + '% من مساحة الطبقة، والخلفية تظهر بنسبة ' + sf2Look.bg + '%، وقيمها بلا وحدة' });
     }
     const placemarks = [{ name: 'مركز التحليل', lat: an.center.lat, lng: an.center.lng, color: 'yellow' }].concat(K.shapes.map((s, i) => ({
-      name: 'شكل ' + (i + 1) + ' · ' + sf2Rel(s.pr, u, v => sfIso(sfFmt(v, 1))) + ' · الشروط ' + s.ck.filter(c => c.ok).length + ' من ' + s.ck.length, lat: s.ll.lat, lng: s.ll.lng, color: s.ok ? 'green' : 'red' })));
+      name: 'شكل ' + (i + 1) + ' · ' + sf2Rel(s.pr, u, v => sfIso(sfFmt(v, 1))) + (s.core ? ' · قلبه ' + SF2_CORE[s.core.kind] : '') + ' · الشروط ' + s.ck.filter(c => c.ok).length + ' من ' + s.ck.length, lat: s.ll.lat, lng: s.ll.lng, color: s.ok ? 'green' : 'red' })));
     const kml = NC.buildKML({ name: 'المهندس نرسيس — سيرفر 2 ' + sideLabel(an.side), description: llText(an.center) + ' · Z: ' + sfTitle(an) + ' · ' + (K.seq ? 'القراءة الحرفية' : 'القراءة الثابتة') + ' · ثبات الأشكال ' + Math.round(K.stab * 100) + '% · ' + new Date().toLocaleString('ar'), overlays, placemarks });
     files.unshift({ name: 'doc.kml', data: enc(kml) });
     saveFile(kmzBlob(files), 'narsis-surfer2-' + stamp() + '.kmz');
@@ -4667,15 +4743,19 @@
       '<p><b>التكرار</b>: لم نستطع مراجعة تعريف Surfer لعدد المرات ' + f('Number of Passes') + '. «ثابت» يكرر الوسيط ' + f('N') + ' مرة (أو حتى يثبت) ثم يطرحه من مدخل الخطوة ' + f('Y − medianᴺ(Y)') +
         '، و«حرفي» يطبّق الفرق كل مرة على ناتج السابقة ' + f('Y ← Y − median(Y)') + '. على شبكات SRTM حقيقية تتضخم القيم في الحرفي حتى ' + f('10¹⁴') + ' ويغيّر ضجيج 1 سم نحو 85% من الأشكال، ويبقى في الثابت 94 إلى 98% منها.</p>' +
       '<p><b>الطبقات</b>: كل مرحلة مرسومة بتظليل تلّي، ويُخفى من مساحتها ' + f('50–99%') + ' (الأقرب إلى وسيطها) فيظهر الأقوى فقط، كإخفاء الخلفية في Surfer. ' +
-        '«خلفية المرحلة 1» ترسم المرحلة 1 كاملة تحت الطبقتين الأخريين كما في صفحة AKINCI (نطاقا الوسط أخضر باهت)، فتغطي صورة القمر إلا بقدر الشفافية؛ أطفئها لترى الأرض من تحت الأشكال. والظاهر من المرحلة 3 هو «الأشكال»: مناطق متصلة من 4 عقد فأكثر لا تلامس حافة المربع. ' +
+        '«ظهور الخلفية» هو الخطوة 8 (شفافية عقدة الخلفية في Colormap Editor): الجزء المخفي من كل طبقة يظهر بنسبة 0 إلى 30% (عند AKINCI بين 2.6 و15.2%)، فتبقى الأشكال واضحة وتُرى الأرض من تحتها. ' +
+        'والتظليل بإضاءة ' + f('Ambient 0.65') + ' (الخطوة 7، وفي الفيديوهات 0.55 إلى 0.75). والظاهر من المرحلة 3 هو «الأشكال»: مناطق متصلة من 4 عقد فأكثر لا تلامس حافة المربع، ويُذكر عدد ما يلامسها حتى تحرّك المربع إن كان الهدف هناك. ' +
         'تُحسب على شبكة لا تزيد على ' + f('101 × 101') + ' عقدة حتى تكفي ثوانٍ على الهاتف.</p>' +
       '<p><b>فحص الثبات</b>: تُعاد الخطوات كلها بعد هزّ Z بضجيج 1 سم (أو 0.1% من انحرافه لغير الارتفاع)، والنسبة ما يبقى ظاهراً من المرحلة 3. أقل من 50% يعني أن الفلاتر تصنع الأشكال، والنسبة العالية لا تثبت أنها حقيقية.</p>' +
       '<p><b>المقطع العرضي والعمق</b>: كما في دليل AKINCI، خط عمودي على محور الشكل يمر بمركزه، على شبكة Z الأصلية لا المفلترة، بطول يدخل فيه من الجانبين أرض خارج الشكل. ' +
         'العمق = أخفض الحافتين ناقص أدنى القاع (والمرتفع بالعكس)، فلا يتأثر بالميل العام. ومع Copernicus يُقاس المقطع نفسه في SRTM المستقل للمقارنة.</p>' +
-      '<p><b>الشروط</b> (جدول التمييز وبطاقة التقييم في الدليل): المكان نفسه في المراحل الثلاث (نصف عقد الشكل على الأقل قرب بقعة في كل مرحلة، وضعف ما تعطيه الصدفة)، والطول لا يزيد على 4 أمثال العرض، ' +
+      '<p><b>الشروط</b> (جدول التمييز وبطاقة التقييم في الدليل): المكان نفسه في المراحل الثلاث (نصف عقد الشكل على الأقل قرب بقعة في كل مرحلة، وضعف ما تعطيه الصدفة)، والطول لا يزيد على 4 أمثال العرض، والقلب مستطيل أو دائري، ' +
         'وحين يكون Z ارتفاعاً بالمتر: عمق فوق 1 م وفوق ضجيج المصدر (2 م لنموذج 30 م، أو 3 أمثال خطأ التحقق المتقاطع للقراءات)، وميل حافة فوق 100%، وقاع مستوٍ، وحافة 0.2 إلى 1 م، والعرض ÷ العمق 0.5 إلى 3.</p>' +
-      '<p>«حفظ صفحة سيرفر 2» صورة فيها الطبقات فوق صورة القمر بمحاور UTM والخطوات وجدول الأشكال والسطح ثلاثي الأبعاد، و«KMZ للطبقات» يفتح المراحل والكنتور والأشكال في Google Earth.</p>' +
-      '<p class="note">قيمة Z التي يقرؤها AKINCI في شريط Surfer السفلي عمقاً هي قيمة الطبقة المفلترة بلا وحدة. وفي اختبارنا ظهرت أشكال في الضجيج العشوائي بقدر الأرض الحقيقية. نموذج 30 م لا يرى أجساماً عرضها 2 إلى 6 م، والنتائج فرضيات.</p>' +
+      '<p><b>القلب</b>: الجزء المتصل بذروة الشكل مما يتجاوز منتصف المسافة بين حد الظهور والذروة. مستطيل إن ملأ 85% فأكثر من أفضل مستطيل محيط به (ومائل إن بعد أكثر من 10° عن محاور الشبكة)، ودائري أو بيضوي بالقطع الناقص المكافئ، وممتد إن زاد طوله على 4 أمثال عرضه. ' +
+        'في 12 مربعاً من Copernicus كان 53% من القلوب مرشحاً بهذه القاعدة، وفي 60 حقلاً من الضجيج 64 إلى 68%، وجاءت كل مستطيلات الضجيج على محاور الشبكة حتى حين أُديرت خلايا النموذج 30°: نوافذ 7 × 7 المربعة تصنعها.</p>' +
+      '<p>«حفظ صفحة سيرفر 2» صورة فيها الطبقات فوق صورة القمر بمحاور UTM والخطوات وجدول الأشكال والسطح ثلاثي الأبعاد، و«الخرائط التسع» صفحة بيضاء فيها لكل مرحلة Color Relief كاملة وكنتور وسطح ثلاثي الأبعاد كما يفتحها تطبيق AKINCI، و«KMZ للطبقات» يفتح المراحل والكنتور والأشكال في Google Earth.</p>' +
+      '<p class="note">قيمة Z التي يقرؤها AKINCI في شريط Surfer السفلي عمقاً هي قيمة الطبقة المفلترة بلا وحدة. وفي اختبارنا ظهرت أشكال في الضجيج العشوائي بقدر الأرض الحقيقية. نموذج 30 م لا يرى أجساماً عرضها 2 إلى 6 م، والنتائج فرضيات. ' +
+        'والشكل فوق جدار أو برج قائم هو البناء نفسه، لأن Copernicus يقيس أسطح المباني.</p>' +
       '<p><b>الحفظ</b>: «حفظ الصورة» للخريطة المعروضة، و«حفظ الصور الست» لمجموعتها، و«حزمة Surfer» ملف ZIP فيه الصور الاثنتا عشرة مع شبكات ' + f('.grd') + ' تفتح في Surfer، وGeoTIFF لبرنامج Global Mapper، وملف النقاط CSV، وجداول المناطق.</p>' +
       '<p class="note">كل هذه الطبقات تصف سطح الأرض فقط. صور الأقمار المرئية لا تحوي حرارة ولا ترى العمق، ورادار Sentinel-1 (موجة C) لا يخترق إلا سنتيمترات قليلة من التربة الجافة. المنطقة البارزة تعني أن المكان يختلف عن محيطه أو تغيّر، ولا تدل على شيء مدفون أو فراغ تحت الأرض.</p>');
   }
@@ -5713,7 +5793,7 @@
     if (A.ai && e.target.dataset.input === 'aiThr') { A.ai.thr = e.target.value / 100; e.target.nextElementSibling.textContent = A.ai.thr.toFixed(2); aiThrLive(); return; }
     if (A.ai && (e.target.dataset.input === 'aiYA' || e.target.dataset.input === 'aiYB')) { A.ai[e.target.dataset.input === 'aiYA' ? 'yA' : 'yB'] = +e.target.value; aiRun(); return; }
     if (e.target.dataset.input === 'sfW') { e.target.nextElementSibling.textContent = e.target.value; return; }
-    if (e.target.dataset.input === 'sf2Hide') { e.target.nextElementSibling.textContent = e.target.value + '%'; return; }
+    if (e.target.dataset.input === 'sf2Hide' || e.target.dataset.input === 'sf2Bg') { e.target.nextElementSibling.textContent = e.target.value + '%'; return; }
     if (e.target.dataset.input !== 'opacity') return;
     A.opacity = e.target.value / 100;
     if (A.hideOv) { A.hideOv = false; const eb = panel.querySelector('[data-act=pEye]'); if (eb) eb.outerHTML = headBtns().split('</button>')[0] + '</button>'; }
@@ -5736,7 +5816,8 @@
     else if (d === 'sf2Seq') { sf2Look.seq = t.value === 'seq'; store.set('sf2Seq', sf2Look.seq); if (A.sf.g2) sf2Run(A); }
     else if (d === 'sf2Pal') { sf2Look.pal = t.value; store.set('sf2Pal', t.value); sf2Repaint(A); }
     else if (d === 'sf2Hide') { sf2Look.hide = +t.value; store.set('sf2Hide', sf2Look.hide); const K = A.sf2; if (K && K.jit) { sf2Shapes(A, K); sf2Repaint(A); } }
-    else if (d === 'sf2Vis') { sf2Look.vis[t.dataset.v] = t.checked; store.set('sf2Vis', sf2Look.vis); if (t.dataset.v === 'bg') sf2Repaint(A); else sf2Map(A); }
+    else if (d === 'sf2Bg') { sf2Look.bg = +t.value; store.set('sf2Bg', sf2Look.bg); sf2Repaint(A); }
+    else if (d === 'sf2Vis') { sf2Look.vis[t.dataset.v] = t.checked; store.set('sf2Vis', sf2Look.vis); sf2Map(A); }
   });
   panel.addEventListener('click', e => {
     const b = e.target.closest('[data-act]');
@@ -5821,7 +5902,7 @@
       sfLayer: () => sfShow(+b.dataset.k),
       sfGrp: () => { const S = A.sf, g = b.dataset.g; if (g === 'g2') return sf2Open(A); S.g2 = false; sf2Map(A); sfShow(g === 'six' ? S.last.six : S.last.sf); },
       sf2Go: () => sf2Pick(+b.dataset.i),
-      sf2Png, sf2Kmz,
+      sf2Png, sf2Kmz, sf2Nine,
       sfImport: () => $('#sfFile').click(),
       sfClr: () => $('#sfClrFile').click(),
       sfMethod: () => sfSetMethod(b.dataset.m),
