@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.7';
+  const VERSION = '2.8';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -3221,6 +3221,7 @@
         S.Z.dem = Z;
         S.demSrc = Dm.src; S.copErr = Dm.copErr;
         S.demCmp = Dm.srtm ? NC.demDiff(Z, Dm.srtm) : null;
+        S.Zsrtm = Dm.srtm || null;
         S.Z.slope = NC.terrainDerivatives(Z, q.G, q.h).slope;
         S.Z.conf = NC.confMask(S.Z.slope, 18);
         S.Z.tpi = NC.tpiGrid(Z, q.G, Math.max(2, Math.round(150 / q.h)));
@@ -3490,7 +3491,7 @@
     if (!ly) return;
     for (const u of [ly.url, ly.prev, ly.ov && ly.ov.url]) if (u) URL.revokeObjectURL(u);
   }
-  function sfDropAll(an) { for (const k in an.layers) sfDrop(an.layers[k]); an.layers = {}; }
+  function sfDropAll(an) { for (const k in an.layers) sfDrop(an.layers[k]); an.layers = {}; sf2Drop(an); }
   async function sfBuild() {
     const an = A, S = an.sf, gen = ++S.gen, stale = () => A !== an || S.gen !== gen;
     sfDropAll(an); S.ready = false; S.a = null;
@@ -3498,6 +3499,7 @@
     renderAnalysisPanel();
     await tick(); if (stale()) return;
     S.a = sfAnalyse(an, S.Z[S.v]);
+    if (S.g2) sf2Run(an);
     const six = [1, 2, 3, 4, 5, 6], sf = [7, 8, 9, 10, 11, 12];
     const order = [an.cur].concat(an.cur <= 6 ? six.concat(sf) : sf.concat(six)).filter((k, i, a) => a.indexOf(k) === i);
     for (const k of order) {
@@ -3517,7 +3519,7 @@
     an.cur = k; an.sf.last[k <= 6 ? 'six' : 'sf'] = k;
     if (an.overlay) { map.removeLayer(an.overlay); an.overlay = null; }
     const ly = an.layers[k];
-    if (ly && ly.ov) an.overlay = L.imageOverlay(ly.ov.url, [[ly.ov.b.s, ly.ov.b.w], [ly.ov.b.n, ly.ov.b.e]], { opacity: ovOp(), interactive: false }).addTo(map);
+    if (ly && ly.ov && !an.sf.g2) an.overlay = L.imageOverlay(ly.ov.url, [[ly.ov.b.s, ly.ov.b.w], [ly.ov.b.n, ly.ov.b.e]], { opacity: ovOp(), interactive: false }).addTo(map);
     renderAnalysisPanel();
   }
 
@@ -3657,7 +3659,8 @@
     });
     return cv;
   }
-  function sf3D(an, k, W3, H3) {
+  // paint(fx, fy) اختيارية: لون [r, g, b] لموضع الخلية (0 إلى 1 من الشبكة) يحل محل تدرج Z، أو null
+  function sf3D(an, k, W3, H3, paint) {
     const S = an.sf, a = S.a, q = an.sq, Z0 = S.Z[S.v], G2 = k === 4 ? Math.min(q.G, 121) : 61, Z = NC.resampleGrid(Z0, q.G, G2), dn = SF_VARS[S.v].down;
     if (a.clip) for (let i = 0; i < Z.length; i++) Z[i] = Math.min(a.hi, Math.max(a.lo, Z[i]));
     if (dn) for (let i = 0; i < Z.length; i++) Z[i] = -Z[i];
@@ -3675,7 +3678,8 @@
       const avg = (Z[j[0]] + Z[j[1]] + Z[j[2]] + Z[j[3]]) / 4;
       if (k === 4) {
         const dzx = (zm(Z[j[1]]) + zm(Z[j[2]]) - zm(Z[j[0]]) - zm(Z[j[3]])) / (2 * cs), dzn = (zm(Z[j[0]]) + zm(Z[j[1]]) - zm(Z[j[2]]) - zm(Z[j[3]])) / (2 * cs);
-        const l = Math.hypot(dzx, dzn, 1), sh = 0.42 + 0.66 * Math.max(0, (-dzx * Lx - dzn * Ly + Lz) / l), c = rp(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg).map(v => Math.min(255, v * sh));
+        const l = Math.hypot(dzx, dzn, 1), sh = 0.42 + 0.66 * Math.max(0, (-dzx * Lx - dzn * Ly + Lz) / l), pc = paint && paint((i % G2 + 0.5) / (G2 - 1), (((i / G2) | 0) + 0.5) / (G2 - 1));
+        const c = (pc || rp(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg)).map(v => Math.min(255, v * sh));
         x.fillStyle = x.strokeStyle = rgb(c); x.lineWidth = 0.7; x.fill(); x.stroke();
       } else {
         x.fillStyle = '#fff'; x.fill();
@@ -4056,12 +4060,21 @@
   }
   function renderSurferPanel() {
     const an = A, S = an.sf, k = an.cur, meta = sfMeta(an, k), ly = an.layers[k], fail = an.status.all === 'fail', six = k <= 6, base = six ? 0 : 6, V = SF_VARS[S.v];
-    const grp = '<div class="seg src" role="radiogroup" aria-label="مجموعة الخرائط">' + [['six', 'الطبقات الست'], ['sf', 'خرائط Surfer']].map(([g, l]) => { const on = (g === 'six') === six; return '<button data-act="sfGrp" data-g="' + g + '" class="' + (on ? 'on' : '') + '" role="radio" aria-checked="' + on + '"' + (fail ? ' disabled' : '') + '>' + l + '</button>'; }).join('') + '</div>';
+    const g2 = !!S.g2 && !fail;
+    const grp = '<div class="seg src" role="radiogroup" aria-label="مجموعة الخرائط">' + [['six', 'الطبقات الست'], ['sf', 'خرائط Surfer'], ['g2', 'سيرفر 2']].map(([g, l]) => { const on = g === 'g2' ? g2 : !g2 && (g === 'six') === six; return '<button data-act="sfGrp" data-g="' + g + '" class="' + (on ? 'on' : '') + '" role="radio" aria-checked="' + on + '"' + (fail ? ' disabled' : '') + '>' + l + '</button>'; }).join('') + '</div>';
     const strip = SF_ALL.slice(base, base + 6).map((m, i) => { const kk = base + i + 1, l = an.layers[kk]; return '<button data-act="sfLayer" data-k="' + kk + '" class="' + (k === kk ? 'on' : '') + (!l && !fail ? ' wait' : '') + '"' + (fail ? ' disabled' : '') + ' aria-pressed="' + (k === kk) + '"><b>' + kk + '</b><span>' + sfMeta(an, kk).short + '</span></button>'; }).join('');
     const why = v => S.Z[v] ? '' : sfWait(S, v) ? ' (جارٍ التحميل…)' : SF_PTS.includes(v) ? ' (استورد ملفاً)' : ' (غير متاح)';
     const zsel = '<div class="sfz"><label for="sfZ">Z</label><select id="sfZ" data-input="sfVar" aria-label="المتغير Z"' + (fail ? ' disabled' : '') + '>' +
       SF_GROUPS.map(([gl, vs]) => '<optgroup label="' + gl + '">' + vs.map(v => '<option value="' + v + '"' + (S.v === v ? ' selected' : '') + (S.Z[v] ? '' : ' disabled') + '>' + SF_VARS[v].name + why(v) + '</option>').join('') + '</optgroup>').join('') +
       '</select><button class="btn sm ghost" data-act="sfImport"' + (fail ? ' disabled' : '') + '>قراءاتي CSV</button></div>';
+    if (g2) {
+      panel.innerHTML = '<div class="ph"><h2>تحليل Surfer ' + sideLabel(an.side) + ' <small class="ltr coords">' + llText(an.center, 5) + '</small><small class="minsub">سيرفر 2 · Z: ' + V.name + '</small></h2>' + headBtns() +
+        '<button class="x" data-act="aClose" aria-label="إغلاق التحليل">' + I.close + '</button></div>' + grp + zsel + sf2Html(an);
+      panel.hidden = false;
+      panel.classList.toggle('min', panelMin);
+      layout();
+      return;
+    }
     let extra = '';
     if (!fail && !six) {
       const L = sfLook;
@@ -4142,6 +4155,7 @@
     store.set('sfClr', sfLook.clr);
     toast('حُمّل ملف الألوان ' + sfLook.clr.name + ' (عقد اللون: ' + C.stops.length + (C.alpha ? '، مع شفافية لكل موضع' : '') + ').', 5000);
     sfSetLook({ pal: 'clr' });
+    if (A && A.sf && A.sf.g2) { sf2Look.pal = 'clr'; store.set('sf2Pal', 'clr'); sf2Repaint(A); }
   }
   async function sfRotate() {
     const an = A, S = an && an.sf;
@@ -4322,6 +4336,303 @@
     });
   }
   function sfCloseViewer() { const el = $('#sfv'); if (el) el.remove(); }
+
+  /* ---------- سيرفر 2: خطوات AKINCI التراكمية على شبكة Z (NC.akinciRunner)، بثلاث طبقات ومقطع عرضي لكل شكل ---------- */
+  // نطاقات حادة متناظرة حول الوسيط: الوسط أخضر باهت (الخلفية)، والأدنى أبيض فسماوي فأزرق فكحلي، والأعلى رمادي فأصفر فأحمر فأسود
+  const SF2_AKC = [[16, 24, 92], [30, 90, 220], [70, 210, 240], [250, 250, 250], [196, 230, 190], [196, 230, 190], [205, 205, 205], [250, 220, 40], [215, 25, 30], [12, 12, 12]];
+  const SF2_AK = t => SF2_AKC[Math.min(9, Math.max(0, Math.floor(t * 10)))];
+  const SF2_PAL = [['akinci', 'نطاقات AKINCI']].concat(SF_PAL);
+  const SF2_L = [['bg', 'خلفية المرحلة 1'], ['s1', 'المرحلة 1'], ['s2', 'المرحلة 2'], ['s3', 'المرحلة 3'], ['ct', 'كنتور Z'], ['mk', 'الأشكال']];
+  const SF2_CK = { same: 'في المكان نفسه في المراحل الثلاث (Track Cursor)', lw: 'الطول لا يزيد على 4 أمثال العرض (ليس طريقاً ولا مجرى)', dep: 'منخفض أعمق من 1 م',
+    edge: 'ميل الحافة أشد من 100%', flat: 'قاع مستوٍ (انحراف وسطه أقل من 10% من العمق)', rim: 'حافة مرتفعة 0.2 إلى 1 م', wd: 'العرض ÷ العمق بين 0.5 و3' };
+  const sf2Look = { pal: store.get('sf2Pal', 'akinci'), hide: store.get('sf2Hide', 95), seq: store.get('sf2Seq', false), vis: Object.assign({ bg: true, s1: true, s2: true, s3: true, ct: true, mk: true }, store.get('sf2Vis', {})) };
+  // الفرق المغلق في المقطع؛ وأقل من 5 سم يعني أن الشكل المفلتر يقع هنا على سطح مائل أو مستوٍ
+  const sf2Rel = (pr, u, num) => !pr.ok ? 'خارج المربع' : pr.rel < 0.05 ? 'بلا فرق في المقطع' : (pr.low ? 'منخفض ' : 'مرتفع ') + num(pr.rel) + u;
+  // شروط العمق للارتفاع بالمتر فقط؛ وأصغر عمق يُعتد به 2 م لنموذج 30 م، أو 3 أمثال خطأ التحقق المتقاطع للقراءات إن كان أكبر
+  const sf2Elev = S => S.v === 'dem' || (S.v === 'pts' && !!(S.ptsInfo && S.ptsInfo.elev));
+  const sf2Noise = S => { const m = S.v === 'pts' && (S.ptsMethod === 'idw' ? S.idw : S.krig); return Math.max(2, 3 * (m && m.cv ? m.cv.rmse : 0)); };
+  const sf2Clr = () => sf2Look.pal === 'clr' && sfLook.clr;
+  const sf2Ramp = () => sf2Look.pal === 'akinci' ? SF2_AK : sf2Clr() ? (sfLook.clr.fn || (sfLook.clr.fn = NC.ramp(sfLook.clr.stops))) : NC.SF_PALS[sf2Look.pal] || NC.RAMP_SURFER;
+  const sf2ClrA = t => { const c = sfLook.clr.alpha; return c ? (sfLook.clr.afn || (sfLook.clr.afn = NC.ramp(c.map(([q, v]) => [q, v, v, v]))))(t)[0] : 1; };
+  const sf2Num = v => !Number.isFinite(v) ? '—' : Math.abs(v) >= 1e5 || (v && Math.abs(v) < 1e-3) ? v.toExponential(2) : sfFmt(v, 3);
+  const sf2Sig = K => K.sig === 0.01 ? '1 سم' : '0.1% من انحراف Z';
+  // صورة المرحلة k (0 إلى 2) في فضاء الشبكة: تظليل تلّي، والخلفية المخفية شفافة بحافة ناعمة، فالظاهر هو ما يُعدّ شكلاً؛
+  // و«خلفية المرحلة 1» ترسم المرحلة 1 كاملة كصفحة AKINCI (نطاقا الوسط أخضر باهت)
+  function sf2Img(K, k, R) {
+    const full = k === 0 && sf2Look.vis.bg, G = K.G, St = K.out[k], d = K.dev[k], rp = sf2Ramp(), clr = sf2Clr(), hs = NC.hillshadeGrid(St, G, K.h, K.zf[k]), at = (P, gx, gy) => NC.bilinearAt(P, G, G, gx, gy);
+    const mn = K.mm[k][0], rg = (K.mm[k][1] - mn) || 1, sp = K.span[k], w = 0.15 * d.thr || 1e-12;
+    // ملف ‎.clr بمواضع نسبةً من مجال القيم كما في Surfer، والتدرجات الأخرى متناظرة حول الوسيط
+    const tOf = clr ? v => (v - mn) / rg : v => 0.5 + (v - d.md) / (2 * sp);
+    return sfRaster(G, R, (gx, gy) => {
+      const a = full ? 1 : Math.min(1, (at(d.A, gx, gy) - d.thr) / w);
+      if (!(a > 0)) return null;
+      const t = Math.min(1, Math.max(0, tOf(at(St, gx, gy)))), c = rp(t), f = 0.45 + 0.75 * at(hs, gx, gy), o = a * (clr ? sf2ClrA(t) : 1);
+      return o < 0.004 ? null : [c[0] * f, c[1] * f, c[2] * f, 255 * o];
+    });
+  }
+  function sf2Contour(an, R) {
+    const a = an.sf.a, cv = sfCanvas(R, R);
+    sfLines(cv.getContext('2d'), a.chains, R / (an.sq.G - 1), lv => a.major(lv) ? { w: 1.7, c: 'rgba(25,25,25,.9)', halo: 'rgba(255,255,255,.45)' } : { w: 0.9, c: 'rgba(25,25,25,.55)' });
+    return cv;
+  }
+  // الأشكال (أقوى 12) ومقطع كلٍّ منها على شبكة Z الأصلية؛ ومعها المقطع نفسه في SRTM المستقل حين يكون Copernicus هو المعتمد
+  function sf2Shapes(an, K) {
+    const S = an.sf, q = an.sq, f = (q.G - 1) / (K.G - 1), Zo = S.Z[S.v], hide = sf2Look.hide / 100, r = NC.akinciShapes(K.out, K.G, hide, 4);
+    K.dev = r.dev; K.sel = null; K.nAll = r.shapes.length; K.elev = sf2Elev(S); K.noise = sf2Noise(S);
+    K.stab = NC.akinciStable(K.out[2], K.jit, hide);
+    K.shapes = r.shapes.slice(0, 12).map(sh => {
+      const g = { cx: sh.cx * f, cy: sh.cy * f, ang: sh.ang, wid: sh.wid * f, len: sh.len * f }, pr = NC.akinciProfile(Zo, q.G, q.h, g), ck = NC.akinciChecks(sh, pr, K.elev, K.noise);
+      const E = q.E0 + g.cx * q.h, N = q.N1 - g.cy * q.h;
+      return Object.assign({}, sh, { g, pr, ck, ok: ck.every(c => c.ok), E, N, ll: NC.utmInverse(E, N, q.zone, q.south), area: sh.n * K.h * K.h,
+        prS: K.elev && S.v === 'dem' && S.Zsrtm ? NC.akinciProfile(S.Zsrtm, q.G, q.h, g) : null });
+    });
+  }
+  async function sf2Run(an) {
+    const S = an.sf, q = an.sq;
+    if (A !== an || !S.a || !S.Z[S.v]) return;
+    sf2Drop(an);
+    // shortcut: الشبكة لا تزيد على 101 × 101 عقدة حتى تكفي ثوانٍ على الهاتف (1369 مرة 7 × 7)؛ المقطع العرضي على الشبكة الأصلية كاملة
+    const G = Math.min(q.G, 101), h = q.side / (G - 1), K = an.sf2 = { gen: S.gen, v: S.v, seq: sf2Look.seq, G, h, ph: 0, R: null }, stale = () => A !== an || an.sf2 !== K || S.gen !== K.gen;
+    let Z = G === q.G ? Float64Array.from(S.Z[S.v]) : Float64Array.from(NC.resampleGrid(S.Z[S.v], q.G, G));
+    if (Z.some(v => isNaN(v))) Z = Float64Array.from(NC.fillGaps(Z, G).Z);
+    // فحص الثبات: السلسلة نفسها بعد ضجيج 1 سم (أو 0.1% من انحراف Z لغير الارتفاع)، أصغر بكثير من دقة أي مصدر
+    K.sig = sf2Elev(S) ? 0.01 : 1e-3 * (NC.gridStats(Z).sd || 1);
+    renderAnalysisPanel();
+    const t0 = Date.now();
+    for (const ph of [0, 1]) {
+      const R = K.R = NC.akinciRunner(ph ? NC.akJitter(Z, K.sig, 7) : Z, G, h, K.seq);
+      K.ph = ph;
+      while (!R.run(35)) { sf2Prog(K); await tick(); if (stale()) return; }
+      if (ph) K.jit = R.out[2]; else K.out = R.out;
+    }
+    K.ms = Date.now() - t0; K.R = null; K.zf = []; K.span = []; K.mm = [];
+    for (const St of K.out) {
+      const [lo, md, hi] = NC.quantileOf(St, [0.005, 0.5, 0.995]), st = NC.gridStats(St), gr = [];
+      for (let y = 1; y < G - 1; y += 2) for (let x = 1; x < G - 1; x += 2) { const i = y * G + x; gr.push(Math.hypot(St[i + 1] - St[i - 1], St[i + G] - St[i - G]) / (2 * h)); }
+      gr.sort((p, r) => p - r);
+      const g90 = gr[Math.floor(gr.length * 0.9)];
+      K.zf.push(g90 > 0 ? 0.7 / g90 : 1); K.span.push(Math.max(hi - md, md - lo) || 1); K.mm.push([st.min, st.max]);
+    }
+    sf2Shapes(an, K);
+    renderAnalysisPanel();
+    await sf2Paint(an, K);
+    if (!stale() && K.ov) renderAnalysisPanel();
+  }
+  function sf2Prog(K) {
+    const el = panel.querySelector('#sf2p'), R = K.R;
+    if (!el || !R) return;
+    const s = R.step, f = (K.ph * R.total + R.done) / (2 * R.total);
+    el.firstChild.style.width = (100 * f).toFixed(1) + '%';
+    el.setAttribute('aria-valuenow', Math.round(100 * f));
+    el.lastChild.innerHTML = (K.ph ? 'فحص الثبات · ' : '') + (s ? (s.st ? 'المرحلة ' + s.st : 'التحضير') + ' · <bdi>' + s.n + '</bdi>' + (s.md ? ' · المرة ' + Math.min(s.md, R.pass + 1) + ' من ' + s.md : '') : '');
+  }
+  async function sf2Paint(an, K) {
+    const pt = K.pt = (K.pt || 0) + 1, R = SF_MF, ov = {}, live = () => A === an && an.sf2 === K && K.pt === pt;
+    sf2Unpaint(an, K);
+    for (let k = 0; k < 3 && live(); k++) { const cv = sf2Img(K, k, R); ov['s' + (k + 1)] = await sfOverlay(an, cv); sfFree(cv); }
+    if (live()) { const cv = sf2Contour(an, R); ov.ct = await sfOverlay(an, cv); sfFree(cv); }
+    if (!live()) { for (const o of Object.values(ov)) URL.revokeObjectURL(o.url); return; }
+    K.ov = ov;
+    sf2Map(an);
+  }
+  function sf2Unpaint(an, K) {
+    if (an.sf2g) { map.removeLayer(an.sf2g); an.sf2g = null; }
+    an.sf2ov = [];
+    if (K && K.ov) { for (const o of Object.values(K.ov)) URL.revokeObjectURL(o.url); K.ov = null; }
+  }
+  function sf2Drop(an) { sf2Unpaint(an, an.sf2); an.sf2 = null; }
+  async function sf2Repaint(an) {
+    const K = an && an.sf2;
+    if (!K || !K.jit) return;
+    sf2Unpaint(an, K); renderAnalysisPanel();
+    await sf2Paint(an, K);
+    if (A === an && an.sf2 === K && K.ov) renderAnalysisPanel();
+  }
+  // طبقات الخريطة كما في قائمة Contents في Surfer: المراحل من الأقدم إلى الأحدث، ثم الكنتور، ثم خط المقطع والأرقام
+  function sf2Map(an) {
+    const K = an.sf2, V = sf2Look.vis;
+    if (an.sf2g) { map.removeLayer(an.sf2g); an.sf2g = null; }
+    an.sf2ov = [];
+    if (A !== an || !K || !K.ov || !an.sf.g2) return;
+    const g = an.sf2g = L.layerGroup(), op = ovOp();
+    for (const id of ['s1', 's2', 's3', 'ct']) if (V[id]) { const o = K.ov[id], l = L.imageOverlay(o.url, [[o.b.s, o.b.w], [o.b.n, o.b.e]], { opacity: op, interactive: false }); an.sf2ov.push(l); g.addLayer(l); }
+    const sh = K.sel != null ? K.shapes[K.sel] : null;
+    if (sh && sh.pr.ok) g.addLayer(L.polyline(sf2Ends(an, sh), { color: '#f2d68e', weight: 3, dashArray: '7 5', interactive: false }));
+    if (V.mk) K.shapes.forEach((s, i) => {
+      const m = L.marker([s.ll.lat, s.ll.lng], { icon: L.divIcon({ className: '', html: '<div class="aimk' + (s.ok ? ' ok' : '') + (K.sel === i ? ' on' : '') + '">' + (i + 1) + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] }), keyboard: false, title: 'الشكل ' + (i + 1) });
+      m.on('click', () => sf2Pick(i));
+      g.addLayer(m);
+    });
+    g.addTo(map);
+  }
+  const sf2Op = () => { for (const l of (A && A.sf2ov) || []) l.setOpacity(ovOp()); };
+  function sf2Ends(an, sh) {
+    const q = an.sq, ux = -Math.sin(sh.ang), uy = Math.cos(sh.ang), s = sh.pr.s;
+    return [s[0], s[s.length - 1]].map(m => { const t = m / q.h, ll = NC.utmInverse(q.E0 + (sh.g.cx + t * ux) * q.h, q.N1 - (sh.g.cy + t * uy) * q.h, q.zone, q.south); return [ll.lat, ll.lng]; });
+  }
+  function sf2Pick(i) {
+    const an = A, K = an && an.sf2, s = K && K.shapes[i];
+    if (!s) return;
+    K.sel = K.sel === i ? null : i;
+    if (K.sel != null && !map.getBounds().contains([s.ll.lat, s.ll.lng])) map.panTo([s.ll.lat, s.ll.lng]);
+    sf2Map(an); renderAnalysisPanel();
+  }
+  function sf2Open(an) {
+    const S = an.sf, K = an.sf2;
+    S.g2 = true;
+    if (an.overlay) { map.removeLayer(an.overlay); an.overlay = null; }
+    if (!K || K.gen !== S.gen || K.v !== S.v || K.seq !== sf2Look.seq) sf2Run(an); else sf2Map(an);
+    renderAnalysisPanel();
+  }
+  function sf2Svg(pr, u) {
+    const W = 340, H = 140, s = pr.s, z = pr.z, s0 = s[0], s1 = s[s.length - 1], lo = Math.min(...z), hi = Math.max(...z), rz = (hi - lo) || 1;
+    const X = v => 8 + (v - s0) / ((s1 - s0) || 1) * (W - 16), Y = v => 14 + (hi - v) / rz * (H - 40), d = rz < 1 ? 2 : 1;
+    return '<svg class="sf2pr" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="المقطع العرضي: القيمة على خط عمودي على محور الشكل يمر بمركزه">' +
+      '<rect x="' + X(-pr.hw).toFixed(1) + '" y="8" width="' + (X(pr.hw) - X(-pr.hw)).toFixed(1) + '" height="' + (H - 28) + '" fill="rgba(216,178,94,.16)"/>' +
+      '<polyline fill="none" stroke="#f2d68e" stroke-width="2.2" points="' + s.map((v, i) => X(v).toFixed(1) + ',' + Y(z[i]).toFixed(1)).join(' ') + '"/>' +
+      '<g font-size="11" fill="#a9b7a7" direction="ltr"><text x="8" y="' + (H - 6) + '">' + sfFmt(s0, 0) + ' m</text><text x="' + (W / 2) + '" y="' + (H - 6) + '" text-anchor="middle">0</text>' +
+      '<text x="' + (W - 8) + '" y="' + (H - 6) + '" text-anchor="end">+' + sfFmt(s1, 0) + ' m</text><text x="' + (W - 8) + '" y="12" text-anchor="end">' + sfFmt(hi, d) + '</text>' +
+      '<text x="' + (W - 8) + '" y="' + (H - 30) + '" text-anchor="end">' + sfFmt(lo, d) + '</text></g></svg>';
+  }
+  function sf2Detail(an, K, s) {
+    const S = an.sf, pr = s.pr, u = sfUnit(an) ? ' ' + sfUnit(an) : '', n = (v, d) => '<span class="ltr">' + sfFmt(v, d == null ? 1 : d) + '</span>';
+    let h = '<p><b>الشكل ' + (K.sel + 1) + '</b>: ' + n(s.len * K.h, 0) + ' × ' + n(s.wid * K.h, 0) + ' م · قيمة المرحلة 3 عند ذروته <span class="ltr">' + sf2Num(s.z) + '</span> (بلا وحدة، وليست عمقاً) · <span class="ltr">' + llText(s.ll, 5) + '</span></p>';
+    if (!pr.ok) return h + '<p class="note">المقطع العرضي يخرج من المربع عند هذا الشكل، فلا يُقاس.</p>';
+    h += sf2Svg(pr, u) + '<p>' + (pr.rel < 0.05 ? 'لا فرق مغلقاً في المقطع: ليس القاع أخفض من الحافتين ولا القمة أعلى من الجانبين، فالشكل المفلتر يقع هنا على سطح مائل أو مستوٍ' :
+      (pr.low ? 'منخفض عمقه ' : 'مرتفع علوّه ') + '<b>' + n(pr.rel, pr.rel < 10 ? 2 : 1) + u + '</b> ' + (pr.low ? 'تحت أخفض حافتيه' : 'فوق أعلى جانبيه')) + ' · عرضه ' + n(pr.wid, 0) + ' م' +
+      (K.elev ? ' · ميل الجانبين ' + n(pr.SL, 0) + '% و' + n(pr.SR, 0) + '%' + (pr.low ? ' · تسطّح القاع ' + n(pr.flat, 2) + ' · الحافة ' + n(pr.rim, 2) + ' م' : '') : '') + '</p>';
+    if (s.prS && s.prS.ok) h += '<p class="note">المقطع نفسه في نموذج SRTM المستقل (عام 2000): ' + sf2Rel(s.prS, ' م', v => n(v, 2)) + '.</p>';
+    h += '<ul class="sf2ck">' + s.ck.map(c => '<li class="' + (c.ok ? 'y' : 'n') + '">' + (c.ok ? '✓ ' : '✗ ') + (c.k === 'noise' ? 'الفرق في المقطع لا يقل عن ' + n(K.noise) + ' م (ضجيج المصدر)' : SF2_CK[c.k]) + '</li>').join('') + '</ul>';
+    if (!K.elev) h += '<p class="note">شروط العمق والميل تخص الارتفاع بالمتر، وZ هنا ' + esc(SF_VARS[S.v].name) + '.</p>';
+    return h;
+  }
+  const sf2Acts = ok => '<div class="acts"><button class="btn sm" data-act="sf2Png"' + (ok ? '' : ' disabled') + '>حفظ صفحة سيرفر 2</button><button class="btn sm ghost" data-act="sf2Kmz"' + (ok ? '' : ' disabled') + '>KMZ للطبقات</button>' +
+    '<button class="btn sm ghost" data-act="aSave">حفظ كموقع</button><button class="btn sm ghost" data-act="sfHelp">شرح الطبقات والمعادلات</button></div>';
+  function sf2Html(an) {
+    const S = an.sf, K = an.sf2, L2 = sf2Look, u = sfUnit(an) ? ' ' + sfUnit(an) : '';
+    let h = '<div class="sfz"><label for="sf2M">التكرار</label><select id="sf2M" data-input="sf2Seq" aria-label="معنى عدد المرات في Median Difference">' +
+      '<option value="med"' + (L2.seq ? '' : ' selected') + '>ثابت: الوسيط مكرراً ثم الفرق</option><option value="seq"' + (L2.seq ? ' selected' : '') + '>حرفي: كل مرة على ناتج السابقة</option></select></div>' +
+      '<div class="sfz"><label for="sf2P">الألوان</label><select id="sf2P" data-input="sf2Pal" aria-label="ألوان طبقات سيرفر 2">' +
+      SF2_PAL.map(([v, l]) => '<option value="' + v + '"' + (L2.pal === v ? ' selected' : '') + (v === 'clr' && !sfLook.clr ? ' disabled' : '') + '>' + (v === 'clr' && sfLook.clr ? 'ملف ' + esc(sfLook.clr.name) : l) + '</option>').join('') +
+      '</select><button class="btn sm ghost" data-act="sfClr">ملف ‎.clr</button></div>' +
+      '<div class="opac"><span>يُخفى من كل طبقة</span><input type="range" min="50" max="99" step="1" value="' + L2.hide + '" data-input="sf2Hide" aria-label="نسبة ما يُخفى من مساحة كل طبقة"><span class="ltr">' + L2.hide + '%</span></div>' +
+      '<div class="sf2l" role="group" aria-label="الطبقات الظاهرة على الخريطة">' + SF2_L.map(([id, l]) => '<label><input type="checkbox" data-input="sf2Vis" data-v="' + id + '"' + (L2.vis[id] ? ' checked' : '') + '>' + l + '</label>').join('') + '</div>';
+    if (!K || !K.jit) {
+      const R = K && K.R, f = R ? (K.ph * R.total + R.done) / (2 * R.total) : 0;
+      return h + '<div class="sf2bar" id="sf2p" role="progressbar" aria-label="تقدم خطوات AKINCI" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(100 * f) + '"><i style="width:' + (100 * f).toFixed(1) + '%"></i><span>' +
+        (S.a ? 'جارٍ تشغيل الخطوات…' : 'جارٍ بناء الشبكة…') + '</span></div><p class="note">12 خطوة كما في فيديو AKINCI، كل خطوة على ناتج التي قبلها، ثم تُعاد كلها بعد هزّ Z هزة صغيرة لفحص ثبات الأشكال.</p>' + sf2Acts(false);
+    }
+    if (!K.ov) return h + '<div class="prog"><div class="spin"></div>جارٍ رسم الطبقات…</div>' + sf2Acts(false);
+    const st = K.stab, bad = st < 0.5, good = st >= 0.8;
+    h += '<div class="opac"><span>الشفافية</span><input type="range" min="0" max="100" value="' + Math.round(an.opacity * 100) + '" data-input="opacity" aria-label="شفافية الطبقات"><span class="ltr">' + Math.round(an.opacity * 100) + '%</span></div><div class="legend">' +
+      '<p>الخطوات الاثنتا عشرة ' + (K.seq ? 'بالقراءة الحرفية' : 'بالقراءة الثابتة') + ' على شبكة <span class="ltr">' + K.G + ' × ' + K.G + '</span> عقدة كل <span class="ltr">' + sfFmt(K.h, 1) + '</span> م، في <span class="ltr">' + (K.ms / 1000).toFixed(1) + '</span> ث.</p>' +
+      '<p class="' + (bad ? 'bad' : good ? 'good' : '') + '"><b>ثبات الأشكال <span class="ltr">' + Math.round(st * 100) + '%</span></b>: ' +
+      (bad ? 'غير ثابتة. ضجيج ' + sf2Sig(K) + ' غيّر أغلب الطبقة الأخيرة، فهذه الأشكال تصنعها الفلاتر لا الأرض.' : good ? 'تبقى في مكانها بعد ضجيج ' + sf2Sig(K) + '. وهذا لا يثبت أنها حقيقية: الضجيج العشوائي يعطي أشكالاً ثابتة أيضاً.' : 'متوسطة: جزء من الأشكال يتغيّر بضجيج ' + sf2Sig(K) + '.') + '</p>';
+    if (!K.shapes.length) h += '<p>لا يبقى بعد إخفاء ' + L2.hide + '% من الطبقة الأخيرة شكل من 4 عقد فأكثر بعيداً عن حافة المربع.</p>';
+    else {
+      h += '<p>' + (K.nAll > 12 ? 'أقوى 12 من ' + K.nAll + ' شكلاً' : K.shapes.length + (K.shapes.length > 2 ? ' أشكال' : ' شكل')) + ' في المرحلة 3. اضغط رقماً لترى مقطعه العرضي على شبكة Z الأصلية:</p><div class="chips">' +
+        K.shapes.map((s, i) => { const pr = s.pr, n = s.ck.filter(c => c.ok).length; return '<button class="chip' + (K.sel === i ? ' on' : '') + '" data-act="sf2Go" data-i="' + i + '" aria-pressed="' + (K.sel === i) + '"><b>' + (i + 1) + '</b> ' +
+          sf2Rel(pr, u, v => '<span class="ltr">' + sfFmt(v, v < 10 ? 1 : 0) + '</span>') + '<small>الشروط ' + n + ' من ' + s.ck.length + (s.ok ? ' ✓' : '') + '</small></button>'; }).join('') + '</div>';
+      if (K.sel != null) h += sf2Detail(an, K, K.shapes[K.sel]);
+    }
+    return h + '<p class="note">قيمة Z في شريط Surfer السفلي التي يسميها AKINCI عمقاً هي قيمة الطبقة المفلترة بلا وحدة، لا أمتار. والعمق بالمتر هنا من المقطع العرضي على شبكة Z الأصلية، ويصف شكل سطح الأرض لا ما تحت التراب.</p>' +
+      '<p class="note">في اختبارنا على SRTM حقيقي وعلى ضجيج عشوائي ظهرت أشكال في الضجيج بقدر ما ظهرت في الأرض، واجتاز كثير منها «المكان نفسه» لأن كل مرحلة مأخوذة من التي قبلها. ونموذج 30 م لا يرى أجساماً عرضها 2 إلى 6 م. النتائج فرضيات، والحفر بلا ترخيص مخالف للقانون.</p></div>' + sf2Acts(true);
+  }
+  // صفحة سيرفر 2: الطبقات المكدّسة فوق صورة القمر بمحاور UTM، والخطوات، وجدول الأشكال، والسطح الأصلي ثلاثي الأبعاد وعليه ألوان المرحلة 3
+  function sf2Sheet(an, K) {
+    const S = an.sf, a = S.a, q = an.sq, MF = SF_MF, kk = MF / (K.G - 1), u = sfUnit(an) ? ' ' + sfUnit(an) : '', vis = sf2Look.vis;
+    const cv = sfCanvas(SF_W, 3600), x = cv.getContext('2d'), R0 = SF_W - 60;
+    x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height);
+    const T = (t, X, Y, s, o) => { o = o || {}; x.font = (o.b ? 'bold ' : '') + s + 'px ' + SF_FONT; x.direction = o.rtl ? 'rtl' : 'ltr'; x.textAlign = o.al || (o.rtl ? 'right' : 'left'); x.textBaseline = 'alphabetic'; x.fillStyle = o.c || '#1b2430'; x.fillText(t, X, Y); return x.measureText(t).width; };
+    const Ln = (t, Y, o) => { x.font = '21px ' + SF_FONT; const w = x.measureText(t).width; T(t, o && o.ltr ? 60 : R0, Y, w > R0 - 70 ? Math.max(14, 21 * (R0 - 70) / w) : 21, Object.assign({ rtl: !(o && o.ltr), c: '#3b4654' }, o)); };
+    T('المهندس نرسيس · سيرفر 2 (خطوات AKINCI)', R0, 62, 24, { rtl: 1, b: 1, c: '#8a6d1f' });
+    T(vis.bg && vis.s1 ? 'المراحل الثلاث على خلفية المرحلة 1' : 'المراحل الثلاث فوق صورة القمر', R0, 114, 42, { rtl: 1, b: 1, c: '#111' });
+    T('Z: ' + sfTitle(an) + ' · مربع ' + sideLabel(an.side) + ' · شبكة ' + sfIso(K.G + ' × ' + K.G) + ' عقدة كل ' + sfIso(sfFmt(K.h, 1)) + ' م · ' + (K.seq ? 'القراءة الحرفية' : 'القراءة الثابتة'), R0, 160, 24, { rtl: 1, c: '#3b4654' });
+    T('WGS 84 / UTM ' + q.zone + (q.south ? 'S' : 'N') + ' (EPSG:' + q.epsg + ')    ' + llText(an.center, 5) + '    ' + new Date().toISOString().slice(0, 10), 60, 202, 21, { c: '#5b6675' });
+    x.fillStyle = '#d9dee4'; x.fillRect(60, 222, SF_W - 120, 2);
+    const mx = 170, my = 268, cbX = mx + MF + 52, m = sfCanvas(MF, MF), mc = m.getContext('2d'), base = sfBaseImage(an, MF);
+    if (base) { mc.drawImage(base, 0, 0); sfFree(base); } else { mc.fillStyle = '#e9ecef'; mc.fillRect(0, 0, MF, MF); }
+    for (let k = 0; k < 3; k++) if (vis['s' + (k + 1)]) { const c = sf2Img(K, k, MF); mc.drawImage(c, 0, 0); sfFree(c); }
+    if (vis.ct) { const c = sf2Contour(an, MF); mc.drawImage(c, 0, 0); sfFree(c); }
+    if (vis.mk) K.shapes.forEach((s, i) => sfMarker(mc, Math.min(MF - 17, Math.max(17, s.cx * kk)), Math.min(MF - 17, Math.max(17, s.cy * kk)), i + 1, s.ok ? 1 : -1, ['#00845a', '#a0101e']));
+    x.drawImage(m, mx, my, MF, MF); sfFree(m);
+    sfAxes(x, T, q, mx, my, MF);
+    sfScaleBar(x, T, mx + MF / 2, my + MF + 104, q.side / MF);
+    sfNorth(x, T, cbX + 40, my + MF - 120, a.gamma);
+    // مقياس المرحلة 3 بقوة عشرة حين تتضخم القيم (القراءة الحرفية)
+    const clr = sf2Clr(), lo = clr ? K.mm[2][0] : K.dev[2].md - K.span[2], hi = clr ? K.mm[2][1] : K.dev[2].md + K.span[2], e = Math.max(Math.abs(lo), Math.abs(hi)) >= 1e5 ? Math.floor(Math.log10(Math.max(Math.abs(lo), Math.abs(hi)))) : 0;
+    T('المرحلة 3' + (e ? ' ×10^' + e : ''), cbX + 17, my + 2, 20, { al: 'center', b: 1, rtl: 1, c: '#222' });
+    sfColorBar(x, T, cbX, my + 22, 600, { kind: 'ramp', fn: sf2Ramp(), lo: lo / 10 ** e, hi: hi / 10 ** e > lo / 10 ** e ? hi / 10 ** e : lo / 10 ** e + 1 });
+    T('بلا وحدة', cbX + 17, my + 660, 17, { al: 'center', rtl: 1, c: '#5b6675' });
+    let y = my + MF + 190;
+    Ln('الخطوات كما في فيديو AKINCI، وكل خطوة تأخذ ناتج التي قبلها («آخر Color Relief-out.grd»):', y); y += 34;
+    for (const st of [1, 2, 3]) { Ln('Stage ' + st + ': ' + NC.AK_STEPS.filter(s => s.st === st || (st === 1 && !s.st)).map(s => s.n + (s.md ? ' ×' + s.md : '')).join(' → '), y, { ltr: 1 }); y += 34; }
+    Ln(K.seq ? 'Median Difference × N حرفياً: كل مرة على ناتج السابقة (Y ← Y − وسيط Y)' : 'Median Difference × N ثابتاً: الوسيط مكرر N مرة (أو حتى يثبت) ثم يُطرح من مدخل الخطوة (Y − وسيطᴺ Y)', y); y += 34;
+    Ln('ثبات الأشكال ' + sfIso(Math.round(K.stab * 100) + '%') + ' بعد ضجيج ' + sf2Sig(K) + ' · الظاهر من كل طبقة أقوى ' + sfIso((100 - sf2Look.hide) + '%') + ' من مساحتها · الأشكال من 4 عقد فأكثر بعيداً عن حافة المربع', y); y += 34;
+    if (K.shapes.length) {
+      y += 10;
+      const cols = [R0, R0 - 60, R0 - 260, R0 - 400, R0 - 540, R0 - 740, R0 - 900, R0 - 1090];
+      ['#', 'المقطع', 'العرض', 'الطول', 'المرحلة 3', 'الشروط', 'Easting', 'Northing'].forEach((t, i) => T(t, cols[i], y, 19, { rtl: 1, b: 1, c: '#111' }));
+      y += 10; x.fillStyle = '#c8cfd6'; x.fillRect(cols[7] - 200, y, R0 - cols[7] + 200, 1.5); y += 30;
+      K.shapes.forEach((s, i) => {
+        const pr = s.pr;
+        T(String(i + 1), cols[0], y, 19, { rtl: 1, c: '#111' });
+        T(sf2Rel(pr, u, v => sfIso(sfFmt(v, v < 10 ? 2 : 1))), cols[1], y, 19, { rtl: 1, c: pr.ok && pr.low && pr.rel >= 0.05 ? '#123c96' : '#222' });
+        T(sfIso(sfFmt(s.wid * K.h, 0)) + ' م', cols[2], y, 19, { rtl: 1, c: '#222' });
+        T(sfIso(sfFmt(s.len * K.h, 0)) + ' م', cols[3], y, 19, { rtl: 1, c: '#222' });
+        T(sf2Num(s.z), cols[4], y, 19, { al: 'right', c: '#222' });
+        T(sfIso(s.ck.filter(c => c.ok).length + ' / ' + s.ck.length) + (s.ok ? ' ✓' : ''), cols[5], y, 19, { rtl: 1, c: s.ok ? '#00845a' : '#222' });
+        T(sfFmt(s.E, 0), cols[6], y, 19, { al: 'right', c: '#222' });
+        T(sfFmt(s.N, 0), cols[7], y, 19, { al: 'right', c: '#222' });
+        y += 30;
+      });
+      Ln('الشروط من دليل AKINCI: المكان نفسه في المراحل الثلاث، والطول لا يزيد على 4 أمثال العرض' + (K.elev ? '، وعمق المقطع فوق 1 م وفوق ضجيج المصدر ' + sfIso(sfFmt(K.noise, 1)) + ' م،' : '.'), y + 6); y += 34;
+      if (K.elev) { Ln('وميل الحافة فوق 100%، وقاع مستوٍ، وحافة 0.2 إلى 1 م، والعرض ÷ العمق 0.5 إلى 3. «بلا فرق» يعني أن القاع ليس أخفض من الحافتين.', y + 6); y += 34; }
+      y += 10;
+    } else { Ln('لا يبقى في المرحلة 3 شكل من 4 عقد فأكثر بعيداً عن حافة المربع.', y); y += 34; }
+    // السطح الأصلي بالأمتار، وعليه ما يظهر من المرحلة 3، حتى يُرى أين وقعت الأشكال على التضاريس الحقيقية
+    const d3 = K.dev[2], rp = sf2Ramp(), G = K.G, at = (P, gx, gy) => NC.bilinearAt(P, G, G, gx, gy);
+    const paint = (fx, fy) => { const gx = fx * (G - 1), gy = fy * (G - 1); if (at(d3.A, gx, gy) <= d3.thr) return null; const v = at(K.out[2], gx, gy); return rp(Math.min(1, Math.max(0, clr ? (v - K.mm[2][0]) / ((K.mm[2][1] - K.mm[2][0]) || 1) : 0.5 + (v - d3.md) / (2 * K.span[2])))); };
+    y += 16;
+    T('السطح الأصلي (Z) ثلاثي الأبعاد وعليه ألوان ما يظهر من المرحلة 3', R0, y, 24, { rtl: 1, b: 1, c: '#111' }); y += 14;
+    const pic = sf3D(an, 4, 1160, 820, paint);
+    x.drawImage(pic, 120, y); sfFree(pic); y += 840;
+    x.fillStyle = '#d9dee4'; x.fillRect(60, y - 4, SF_W - 120, 1.5); y += 30;
+    Ln('قيمة Z في شريط Surfer السفلي التي يسميها AKINCI عمقاً هي قيمة الطبقة المفلترة بلا وحدة، لا أمتار. العمق بالمتر من المقطع العرضي على شبكة Z الأصلية.', y); y += 34;
+    Ln('في اختبارنا ظهرت أشكال في الضجيج العشوائي بقدر الأرض الحقيقية، ونموذج 30 م لا يرى أجساماً عرضها 2 إلى 6 م. النتائج فرضيات، والحفر بلا ترخيص مخالف للقانون.', y); y += 40;
+    T('تصف هذه الخريطة سطح الأرض فقط، ولا تكشف ما تحت الأرض.', R0, y, 20, { rtl: 1, b: 1, c: '#8a2a1f' });
+    T('narsis · ' + new Date().toISOString().slice(0, 10), 60, y, 18, { c: '#8a96a3' });
+    y += 34;
+    const out = sfCanvas(SF_W, Math.min(cv.height, y + 10));
+    out.getContext('2d').drawImage(cv, 0, 0);
+    sfFree(cv);
+    return out;
+  }
+  async function sf2Png() {
+    const an = A, K = an && an.sf2;
+    if (!K || !K.ov) return;
+    toast('جارٍ إعداد صفحة سيرفر 2…', 2500);
+    await tick();
+    if (A !== an) return;
+    const cv = sf2Sheet(an, K), blob = await sfBlob(cv);
+    sfFree(cv);
+    if (blob) saveFile(blob, 'narsis-surfer2-' + stamp() + '.png'); else toast('المتصفح لم يُنشئ الصورة.');
+  }
+  async function sf2Kmz() {
+    const an = A, K = an && an.sf2;
+    if (!K || !K.ov) return;
+    const files = [], overlays = [], u = sfUnit(an) ? ' ' + sfUnit(an) : '', nm = { s1: 'المرحلة 1', s2: 'المرحلة 2', s3: 'المرحلة 3', ct: 'كنتور Z' };
+    for (const id of ['s1', 's2', 's3', 'ct']) {
+      const o = K.ov[id], name = 'layers/surfer2_' + id + '.png';
+      files.push({ name, data: new Uint8Array(await o.blob.arrayBuffer()) });
+      overlays.push({ name: nm[id], href: name, bounds: o.b, visible: !!sf2Look.vis[id], description: id === 'ct' ? 'كنتور شبكة Z الأصلية' : id === 's1' && sf2Look.vis.bg ? 'المرحلة 1 كاملة بخلفيتها، وقيمها بلا وحدة' : 'أقوى ' + (100 - sf2Look.hide) + '% من مساحة الطبقة، وقيمها بلا وحدة' });
+    }
+    const placemarks = [{ name: 'مركز التحليل', lat: an.center.lat, lng: an.center.lng, color: 'yellow' }].concat(K.shapes.map((s, i) => ({
+      name: 'شكل ' + (i + 1) + ' · ' + sf2Rel(s.pr, u, v => sfIso(sfFmt(v, 1))) + ' · الشروط ' + s.ck.filter(c => c.ok).length + ' من ' + s.ck.length, lat: s.ll.lat, lng: s.ll.lng, color: s.ok ? 'green' : 'red' })));
+    const kml = NC.buildKML({ name: 'المهندس نرسيس — سيرفر 2 ' + sideLabel(an.side), description: llText(an.center) + ' · Z: ' + sfTitle(an) + ' · ' + (K.seq ? 'القراءة الحرفية' : 'القراءة الثابتة') + ' · ثبات الأشكال ' + Math.round(K.stab * 100) + '% · ' + new Date().toLocaleString('ar'), overlays, placemarks });
+    files.unshift({ name: 'doc.kml', data: enc(kml) });
+    saveFile(kmzBlob(files), 'narsis-surfer2-' + stamp() + '.kmz');
+  }
   function sfHelp() {
     const f = s => '<span class="ltr">' + s + '</span>';
     openSheet(sheetHead('شرح تحليل Surfer: الطبقات والمعادلات') +
@@ -4349,6 +4660,22 @@
         'أو ' + f('batlow') + ' و' + f('vik') + ' من الخرائط العلمية لـ Fabio Crameri (MIT)، أو نطاقات حادة عالية التباين. ويُستورد أي ملف ألوان Surfer ' + f('.clr') + ' (الإصدار 1 «الموضع R G B» والإصدار 2 مع شفافية كل عقدة)، ' +
         'كملفات Golden Software المجانية أو ملفاتك. «الخلفية» تجعل القيم الدنيا أو العليا أو الوسطى شفافة في الكنتور الملوّن والتظليل كخيار Opacity Mapping في Surfer، فتبقى الأشكال وحدها فوق صورة القمر وفي KMZ. ' +
         'الألوان لا تغيّر الشبكة ولا تضيف معلومة: النطاقات الحادة والخلفية الشفافة تُظهر حتى الضجيج حلقاتٍ تشبه الأهداف.</p>' +
+      '<h4>سيرفر 2: خطوات AKINCI</h4>' +
+      '<p>يطبّق على شبكة Z الخطوات الاثنتي عشرة من فيديو AKINCI بالترتيب، وكل خطوة على ناتج التي قبلها: ' + f('First Derivative (0°)') + ' ثم ثلاث مراحل:<br>' +
+        f('1: Kirsch 3×3 → Median Difference 7×7 ×90 → Frei-Chen Column 3×3 → Lower Quartile 7×7') + '<br>' + f('2: Variance 5×5 → Frei-Chen Row 3×3 → Median Difference 7×7 ×270 → Lower Quartile 7×7') + '<br>' +
+        f('3: Standard Deviation 5×5 → Median Difference 7×7 ×1000 → Lower Quartile 7×7') + '</p>' +
+      '<p><b>التكرار</b>: لم نستطع مراجعة تعريف Surfer لعدد المرات ' + f('Number of Passes') + '. «ثابت» يكرر الوسيط ' + f('N') + ' مرة (أو حتى يثبت) ثم يطرحه من مدخل الخطوة ' + f('Y − medianᴺ(Y)') +
+        '، و«حرفي» يطبّق الفرق كل مرة على ناتج السابقة ' + f('Y ← Y − median(Y)') + '. على شبكات SRTM حقيقية تتضخم القيم في الحرفي حتى ' + f('10¹⁴') + ' ويغيّر ضجيج 1 سم نحو 85% من الأشكال، ويبقى في الثابت 94 إلى 98% منها.</p>' +
+      '<p><b>الطبقات</b>: كل مرحلة مرسومة بتظليل تلّي، ويُخفى من مساحتها ' + f('50–99%') + ' (الأقرب إلى وسيطها) فيظهر الأقوى فقط، كإخفاء الخلفية في Surfer. ' +
+        '«خلفية المرحلة 1» ترسم المرحلة 1 كاملة تحت الطبقتين الأخريين كما في صفحة AKINCI (نطاقا الوسط أخضر باهت)، فتغطي صورة القمر إلا بقدر الشفافية؛ أطفئها لترى الأرض من تحت الأشكال. والظاهر من المرحلة 3 هو «الأشكال»: مناطق متصلة من 4 عقد فأكثر لا تلامس حافة المربع. ' +
+        'تُحسب على شبكة لا تزيد على ' + f('101 × 101') + ' عقدة حتى تكفي ثوانٍ على الهاتف.</p>' +
+      '<p><b>فحص الثبات</b>: تُعاد الخطوات كلها بعد هزّ Z بضجيج 1 سم (أو 0.1% من انحرافه لغير الارتفاع)، والنسبة ما يبقى ظاهراً من المرحلة 3. أقل من 50% يعني أن الفلاتر تصنع الأشكال، والنسبة العالية لا تثبت أنها حقيقية.</p>' +
+      '<p><b>المقطع العرضي والعمق</b>: كما في دليل AKINCI، خط عمودي على محور الشكل يمر بمركزه، على شبكة Z الأصلية لا المفلترة، بطول يدخل فيه من الجانبين أرض خارج الشكل. ' +
+        'العمق = أخفض الحافتين ناقص أدنى القاع (والمرتفع بالعكس)، فلا يتأثر بالميل العام. ومع Copernicus يُقاس المقطع نفسه في SRTM المستقل للمقارنة.</p>' +
+      '<p><b>الشروط</b> (جدول التمييز وبطاقة التقييم في الدليل): المكان نفسه في المراحل الثلاث (نصف عقد الشكل على الأقل قرب بقعة في كل مرحلة، وضعف ما تعطيه الصدفة)، والطول لا يزيد على 4 أمثال العرض، ' +
+        'وحين يكون Z ارتفاعاً بالمتر: عمق فوق 1 م وفوق ضجيج المصدر (2 م لنموذج 30 م، أو 3 أمثال خطأ التحقق المتقاطع للقراءات)، وميل حافة فوق 100%، وقاع مستوٍ، وحافة 0.2 إلى 1 م، والعرض ÷ العمق 0.5 إلى 3.</p>' +
+      '<p>«حفظ صفحة سيرفر 2» صورة فيها الطبقات فوق صورة القمر بمحاور UTM والخطوات وجدول الأشكال والسطح ثلاثي الأبعاد، و«KMZ للطبقات» يفتح المراحل والكنتور والأشكال في Google Earth.</p>' +
+      '<p class="note">قيمة Z التي يقرؤها AKINCI في شريط Surfer السفلي عمقاً هي قيمة الطبقة المفلترة بلا وحدة. وفي اختبارنا ظهرت أشكال في الضجيج العشوائي بقدر الأرض الحقيقية. نموذج 30 م لا يرى أجساماً عرضها 2 إلى 6 م، والنتائج فرضيات.</p>' +
       '<p><b>الحفظ</b>: «حفظ الصورة» للخريطة المعروضة، و«حفظ الصور الست» لمجموعتها، و«حزمة Surfer» ملف ZIP فيه الصور الاثنتا عشرة مع شبكات ' + f('.grd') + ' تفتح في Surfer، وGeoTIFF لبرنامج Global Mapper، وملف النقاط CSV، وجداول المناطق.</p>' +
       '<p class="note">كل هذه الطبقات تصف سطح الأرض فقط. صور الأقمار المرئية لا تحوي حرارة ولا ترى العمق، ورادار Sentinel-1 (موجة C) لا يخترق إلا سنتيمترات قليلة من التربة الجافة. المنطقة البارزة تعني أن المكان يختلف عن محيطه أو تغيّر، ولا تدل على شيء مدفون أو فراغ تحت الأرض.</p>');
   }
@@ -5386,11 +5713,13 @@
     if (A.ai && e.target.dataset.input === 'aiThr') { A.ai.thr = e.target.value / 100; e.target.nextElementSibling.textContent = A.ai.thr.toFixed(2); aiThrLive(); return; }
     if (A.ai && (e.target.dataset.input === 'aiYA' || e.target.dataset.input === 'aiYB')) { A.ai[e.target.dataset.input === 'aiYA' ? 'yA' : 'yB'] = +e.target.value; aiRun(); return; }
     if (e.target.dataset.input === 'sfW') { e.target.nextElementSibling.textContent = e.target.value; return; }
+    if (e.target.dataset.input === 'sf2Hide') { e.target.nextElementSibling.textContent = e.target.value + '%'; return; }
     if (e.target.dataset.input !== 'opacity') return;
     A.opacity = e.target.value / 100;
     if (A.hideOv) { A.hideOv = false; const eb = panel.querySelector('[data-act=pEye]'); if (eb) eb.outerHTML = headBtns().split('</button>')[0] + '</button>'; }
     if (A.overlay) A.overlay.setOpacity(A.opacity);
     if (A.overlay2) A.overlay2.setOpacity(A.opacity);
+    sf2Op();
     e.target.nextElementSibling.textContent = e.target.value + '%';
     store.set('opacity', A.opacity);
   });
@@ -5404,6 +5733,10 @@
     else if (d === 'sfPal') sfSetLook({ pal: t.value });
     else if (d === 'sfBg') sfSetLook({ bg: t.value });
     else if (d === 'sfBgP') sfSetLook({ p: +t.value });
+    else if (d === 'sf2Seq') { sf2Look.seq = t.value === 'seq'; store.set('sf2Seq', sf2Look.seq); if (A.sf.g2) sf2Run(A); }
+    else if (d === 'sf2Pal') { sf2Look.pal = t.value; store.set('sf2Pal', t.value); sf2Repaint(A); }
+    else if (d === 'sf2Hide') { sf2Look.hide = +t.value; store.set('sf2Hide', sf2Look.hide); const K = A.sf2; if (K && K.jit) { sf2Shapes(A, K); sf2Repaint(A); } }
+    else if (d === 'sf2Vis') { sf2Look.vis[t.dataset.v] = t.checked; store.set('sf2Vis', sf2Look.vis); if (t.dataset.v === 'bg') sf2Repaint(A); else sf2Map(A); }
   });
   panel.addEventListener('click', e => {
     const b = e.target.closest('[data-act]');
@@ -5432,7 +5765,7 @@
       mKmz: exportMeasureKMZ,
       pMin: () => { panelMin = !panelMin; renderAnalysisPanel(); },
       pEye: () => {
-        A.hideOv = !A.hideOv; const op = ovOp(); if (A.overlay) A.overlay.setOpacity(op); if (A.overlay2) A.overlay2.setOpacity(op);
+        A.hideOv = !A.hideOv; const op = ovOp(); if (A.overlay) A.overlay.setOpacity(op); if (A.overlay2) A.overlay2.setOpacity(op); sf2Op();
         if (A.bsg) { if (A.hideOv) map.removeLayer(A.bsg); else A.bsg.addTo(map); }
         renderAnalysisPanel();
       },
@@ -5486,7 +5819,9 @@
       stNext: openNextPasses,
       stUses: openUses,
       sfLayer: () => sfShow(+b.dataset.k),
-      sfGrp: () => { const S = A.sf; sfShow(b.dataset.g === 'six' ? S.last.six : S.last.sf); },
+      sfGrp: () => { const S = A.sf, g = b.dataset.g; if (g === 'g2') return sf2Open(A); S.g2 = false; sf2Map(A); sfShow(g === 'six' ? S.last.six : S.last.sf); },
+      sf2Go: () => sf2Pick(+b.dataset.i),
+      sf2Png, sf2Kmz,
       sfImport: () => $('#sfFile').click(),
       sfClr: () => $('#sfClrFile').click(),
       sfMethod: () => sfSetMethod(b.dataset.m),

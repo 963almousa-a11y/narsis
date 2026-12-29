@@ -342,3 +342,70 @@ test('Sentinel-2: أحدث تاريخ ثم أصفى تاريخ في كل شهر'
   assert.equal(st[0].items.length, 2); assert.equal(st[0].cloud, 9);
   assert.deepEqual(NC.s2Stops([], 5), []);
 });
+
+test('سيرفر 2: الفلاتر الأساسية على شبكات معروفة', () => {
+  // Median Difference على شبكة ثابتة = 0، والوسيط نفسه = الثابت؛ وذاكرة الوسيط لا تغيّر النتيجة
+  const G = 15, C = new Float64Array(G * G).fill(4), o = new Float64Array(G * G);
+  assert.ok(NC.akMedDiff(C, G, 3, o, null).every(v => v === 0));
+  assert.ok(NC.akMedDiff(C, G, 3, o, null, true).every(v => v === 4));
+  const rnd = NC.seededRandom(3), R0 = Float64Array.from({ length: G * G }, () => rnd());
+  let a = Float64Array.from(R0), b = Float64Array.from(R0);
+  const mem = new Int32Array(G * G).fill(-1), ta = new Float64Array(G * G), tb = new Float64Array(G * G);
+  for (let p = 0; p < 30; p++) { NC.akMedDiff(a, G, 3, ta, mem); NC.akMedDiff(b, G, 3, tb, null); a = Float64Array.from(ta); b = Float64Array.from(tb); }
+  assert.deepEqual(Array.from(a), Array.from(b));
+  // Kirsch على درجة: غربها 0 وشرقها 1. العقدة الملاصقة غرباً 15، والملاصقة شرقاً 9، والبعيدة 0
+  const S = Float64Array.from({ length: 81 }, (v, i) => (i % 9 >= 5 ? 1 : 0)), K = NC.akKirsch(S, 9);
+  assert.equal(K[4 * 9 + 4], 15); assert.equal(K[4 * 9 + 5], 9); assert.equal(K[4 * 9 + 1], 0);
+  // Frei-Chen على منحدر شرقي: العمود 1 + √2 والصف 0
+  const X = Float64Array.from({ length: 81 }, (v, i) => i % 9);
+  assert.ok(Math.abs(NC.akConv3(X, 9, NC.AK_FCOL)[40] - (1 + Math.SQRT2)) < 1e-12 && Math.abs(NC.akConv3(X, 9, NC.AK_FROW)[40]) < 1e-12);
+  // Lower Quartile 7 × 7 = القيمة 13 من 49 (الترتيب 12 من 0)، والتباين مقسوم على n
+  assert.equal(NC.akOrder(Float64Array.from({ length: 49 }, (v, i) => 48 - i), 7, 3, 0.25)[24], 12);
+  assert.equal(NC.akMoment(Float64Array.from({ length: 25 }, (v, i) => i), 5, 2, false)[12], 52);
+  assert.ok(Math.abs(NC.akMoment(Float64Array.from({ length: 25 }, (v, i) => i), 5, 2, true)[12] - Math.sqrt(52)) < 1e-12);
+});
+
+test('سيرفر 2: المشغّل على دفعات يطابق السلسلة، والقراءتان تختلفان', () => {
+  const G = 31, rnd = NC.seededRandom(11), Z = Float64Array.from({ length: G * G }, (v, i) => 100 + (i % G) * 0.2 + rnd());
+  for (const seq of [false, true]) {
+    const R = NC.akinciRunner(Z, G, 10, seq);
+    let n = 0; while (!R.run(0)) n++;
+    assert.ok(n > 3 && R.done === R.total && R.out.length === 3, 'دفعات ' + seq);
+    const C = NC.akinciChain(Z, G, 10, seq);
+    for (let k = 0; k < 3; k++) assert.deepEqual(Array.from(R.out[k]), Array.from(C[k]));
+  }
+  assert.equal(NC.AK_STEPS.length, 12); assert.equal(NC.AK_STEPS.reduce((s, t) => s + (t.md || 1), 0), 1369);
+  const flat = NC.akinciChain(new Float64Array(G * G).fill(50), G, 10);
+  assert.ok(flat.every(S => S.every(v => v === 0)), 'شبكة مستوية تعطي صفراً في المراحل الثلاث');
+  // الضجيج ثابت البذرة، ومتوسطه قرب 0 وانحرافه قرب σ
+  const j1 = NC.akJitter(new Float64Array(20000), 0.5, 4), j2 = NC.akJitter(new Float64Array(20000), 0.5, 4);
+  assert.deepEqual(Array.from(j1.slice(0, 50)), Array.from(j2.slice(0, 50)));
+  const m = j1.reduce((s, v) => s + v, 0) / j1.length, sd = Math.sqrt(j1.reduce((s, v) => s + (v - m) ** 2, 0) / j1.length);
+  assert.ok(Math.abs(m) < 0.02 && Math.abs(sd - 0.5) < 0.02);
+  assert.equal(NC.akinciStable(Z, Z, 0.95), 1);
+});
+
+test('سيرفر 2: الأشكال وفحص Track Cursor والمقطع العرضي وشروط الدليل', () => {
+  const G = 60, rnd = NC.seededRandom(5), base = () => Float64Array.from({ length: G * G }, () => rnd() * 0.01);
+  const blob = (A, cx, cy, r, v) => { for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) A[y * G + x] = v; return A; };
+  const s3 = blob(base(), 20, 30, 3, 10), s1 = blob(base(), 20, 30, 3, 5), s2 = blob(base(), 45, 10, 3, 5);
+  const { shapes } = NC.akinciShapes([s1, s2, s3], G, 0.95, 4);
+  assert.equal(shapes.length, 1);
+  const sh = shapes[0];
+  assert.ok(Math.abs(sh.cx - 20) < 1e-9 && Math.abs(sh.cy - 30) < 1e-9 && sh.n === 49 && sh.z === 10 && sh.sign === 1);
+  assert.equal(sh.in1, 1); assert.equal(sh.in2, 0);
+  // حفرة مربعة عمقها 3 م وعرضها 7 عقد (h = 1 م) في أرض مستوية
+  const Z = blob(new Float64Array(G * G).fill(100), 20, 30, 3, 97), pr = NC.akinciProfile(Z, G, 1, sh);
+  assert.ok(pr.ok && pr.low && Math.abs(pr.rel - 3) < 1e-9 && pr.wid === 7 && pr.flat === 0 && pr.rim === 0);
+  assert.ok(Math.max(pr.SL, pr.SR) > 100 && pr.sym < 1e-9);
+  const ck = k => NC.akinciChecks(Object.assign({}, sh, { in2: 1 }), pr, true, 2).find(c => c.k === k).ok;
+  assert.ok(ck('same') && ck('lw') && ck('dep') && ck('noise') && ck('edge') && ck('flat') && ck('wd') && !ck('rim'));
+  assert.ok(!NC.akinciChecks(sh, pr, true, 2).find(c => c.k === 'same').ok, 'الشكل غائب عن المرحلة 2');
+  assert.ok(!NC.akinciChecks(sh, pr, true, 5).find(c => c.k === 'noise').ok, 'عمق 3 م تحت ضجيج 5 م');
+  assert.equal(NC.akinciChecks(sh, pr, false, 0).length, 2, 'Z ليس ارتفاعاً: لا شروط عمق');
+  // خندق طويل: الطول أكثر من 4 أمثال العرض، فهو طريق أو مجرى لا هدف
+  const T = base(); for (let x = 5; x < 55; x++) for (let y = 29; y <= 31; y++) T[y * G + x] = 10;
+  const tr = NC.akinciShapes([T, T, T], G, 0.95, 4).shapes[0];
+  assert.ok(tr.len / tr.wid > 4 && Math.abs(Math.sin(tr.ang)) < 1e-9);
+  assert.ok(!NC.akinciChecks(tr, { ok: false }, false, 0).find(c => c.k === 'lw').ok);
+});

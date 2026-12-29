@@ -502,6 +502,270 @@
     return pick.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, n || 12);
   }
 
+  /* ---------- سيرفر 2: سلسلة فلاتر AKINCI كما في فيديو القناة «İzlek Izgara Tarama» (الدقائق 15 إلى 24) ----------
+     كل فلتر يأخذ ناتج الذي قبله («آخر out.grd» في الفيديو)، فالمرحلة 2 تبدأ من ناتج المرحلة 1، والمرحلة 3 من ناتج المرحلة 2.
+     حواف الشبكة تُمدّ بتكرار آخر عقدة.
+     shortcut: قسمة Frei-Chen ومعاملة الحواف والتباين (÷ n) على التعريف القياسي لا على مواصفة Surfer (موقع Golden Software محجوب هنا)؛ تُراجَع إن توفرت */
+  const akAt = (Z, G, x, y) => Z[clamp(y, 0, G - 1) * G + clamp(x, 0, G - 1)];
+  /** Grids > Calculus > First Derivative بزاوية 0: ∂Z/∂x نحو الشرق بفروق مركزية، ومن جهة واحدة عند الحافة */
+  function akDeriv(Z, G, h) {
+    const o = new Float64Array(G * G);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const a = x ? x - 1 : 0, b = x < G - 1 ? x + 1 : G - 1;
+      o[y * G + x] = (Z[y * G + b] - Z[y * G + a]) / ((b - a) * h);
+    }
+    return o;
+  }
+  /** قناع 3 × 3 بترتيب الخريطة: الصف الأول شمالاً والعمود الأول غرباً */
+  function akConv3(Z, G, K) {
+    const o = new Float64Array(G * G);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      let s = 0;
+      for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) if (K[j * 3 + i]) s += K[j * 3 + i] * akAt(Z, G, x + i - 1, y + j - 1);
+      o[y * G + x] = s;
+    }
+    return o;
+  }
+  const AK_RING = [0, 1, 2, 5, 8, 7, 6, 3];
+  /** Kirsch 3 × 3: أقصى استجابة لثمانية أقنعة بوصلية، في كل منها 5 لثلاث خلايا متجاورة من الإطار و−3 للخمس الباقية والمركز 0 */
+  function akKirsch(Z, G) {
+    const o = new Float64Array(G * G).fill(-Infinity), K = new Array(9);
+    for (let r = 0; r < 8; r++) {
+      K.fill(0);
+      AK_RING.forEach((p, i) => { K[p] = (i - r + 8) % 8 < 3 ? 5 : -3; });
+      const c = akConv3(Z, G, K);
+      for (let i = 0; i < o.length; i++) if (c[i] > o[i]) o[i] = c[i];
+    }
+    return o;
+  }
+  // Frei-Chen (Frei وChen 1977): كاشف الصفوف = الصف الجنوبي − الشمالي، وكاشف الأعمدة = العمود الشرقي − الغربي، بوزن √2 للأوسط
+  const AK_FROW = [-1, -Math.SQRT2, -1, 0, 0, 0, 1, Math.SQRT2, 1].map(v => v / (2 * Math.SQRT2));
+  const AK_FCOL = [-1, 0, 1, -Math.SQRT2, 0, Math.SQRT2, -1, 0, 1].map(v => v / (2 * Math.SQRT2));
+  /** القيمة رقم k (من 0) بعد ترتيب w[0..n) تصاعدياً، باختيار Hoare دون ترتيب كامل (يغيّر ترتيب w) */
+  function akSelect(w, n, k) {
+    let lo = 0, hi = n - 1;
+    while (lo < hi) {
+      const p = w[(lo + hi) >> 1];
+      let i = lo, j = hi;
+      while (i <= j) {
+        while (w[i] < p) i++;
+        while (w[j] > p) j--;
+        if (i <= j) { const t = w[i]; w[i] = w[j]; w[j] = t; i++; j--; }
+      }
+      if (k <= j) hi = j; else if (k >= i) lo = i; else break;
+    }
+    return w[k];
+  }
+  /** قيم النافذة (2r+1)² حول (x, y) في w، ومواضعها في الشبكة في ix إن أُعطي */
+  function akWin(Z, G, x, y, r, w, ix) {
+    let c = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      const o = clamp(y + dy, 0, G - 1) * G;
+      for (let dx = -r; dx <= r; dx++) { const p = o + clamp(x + dx, 0, G - 1); if (ix) ix[c] = p; w[c++] = Z[p]; }
+    }
+  }
+  /** Order Statistics: القيمة رقم floor(n·f) من قيم النافذة مرتبة تصاعدياً؛ f = 0.25 هو Lower Quartile (القيمة 13 من 49) */
+  function akOrder(Z, G, r, f) {
+    const n = (2 * r + 1) ** 2, k = Math.floor(n * f), w = new Float64Array(n), o = new Float64Array(G * G);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { akWin(Z, G, x, y, r, w); o[y * G + x] = akSelect(w, n, k); }
+    return o;
+  }
+  /** Moment Statistics: تباين قيم النافذة (أو انحرافها المعياري) مقسوماً على n */
+  function akMoment(Z, G, r, sd) {
+    const n = (2 * r + 1) ** 2, w = new Float64Array(n), o = new Float64Array(G * G);
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      akWin(Z, G, x, y, r, w);
+      let m = 0, v = 0;
+      for (let i = 0; i < n; i++) m += w[i];
+      m /= n;
+      for (let i = 0; i < n; i++) v += (w[i] - m) * (w[i] - m);
+      o[y * G + x] = sd ? Math.sqrt(v / n) : v / n;
+    }
+    return o;
+  }
+  /** تمريرة واحدة من Median Difference: out = Z − وسيط النافذة (أو الوسيط نفسه إن كان med).
+   *  mem يحفظ لكل عقدة موضع وسيطها في التمريرة السابقة: إن بقي وسيطاً (لا يزيد ما هو أصغر منه ولا ما هو أكبر على k) تُستعمل قيمته
+   *  دون اختيار جديد، والنتيجة مطابقة تماماً، والتمريرة أسرع بمرتين لأن الوسيط يبقى في العقدة نفسها في نحو 99% من المرات */
+  function akMedDiff(Z, G, r, out, mem, med) {
+    const n = (2 * r + 1) ** 2, k = n >> 1, D = 2 * r + 1, w = new Float64Array(n), ix = new Int32Array(n);
+    for (let y = 0; y < G; y++) {
+      const inY = y >= r && y < G - r;
+      for (let x = 0; x < G; x++) {
+        const p = y * G + x, m = mem ? mem[p] : -1;
+        if (m >= 0) {
+          const v = Z[m];
+          let lt = 0, gt = 0;
+          if (inY && x >= r && x < G - r) {
+            for (let dy = 0, o = p - r * G - r; dy < D; dy++, o += G) for (let dx = 0; dx < D; dx++) { const u = Z[o + dx]; if (u < v) lt++; else if (u > v) gt++; }
+          } else {
+            for (let dy = -r; dy <= r; dy++) { const o = clamp(y + dy, 0, G - 1) * G; for (let dx = -r; dx <= r; dx++) { const u = Z[o + clamp(x + dx, 0, G - 1)]; if (u < v) lt++; else if (u > v) gt++; } }
+          }
+          if (lt <= k && gt <= n - 1 - k) { out[p] = med ? v : Z[p] - v; continue; }
+        }
+        akWin(Z, G, x, y, r, w, ix);
+        const v = akSelect(w, n, k);
+        if (mem) { mem[p] = -1; for (let i = 0; i < n; i++) if (Z[ix[i]] === v) { mem[p] = ix[i]; break; } }
+        out[p] = med ? v : Z[p] - v;
+      }
+    }
+    return out;
+  }
+  /** خطوات سيرفر 2 بالترتيب. md: عدد مرات Median Difference 7 × 7 (Number of Passes)، وout: رقم المرحلة التي تنتهي بالخطوة */
+  const AK_STEPS = [
+    { st: 0, n: 'First Derivative', f: (Z, G, h) => akDeriv(Z, G, h) },
+    { st: 1, n: 'Kirsch 3×3', f: (Z, G) => akKirsch(Z, G) },
+    { st: 1, n: 'Median Difference 7×7', md: 90 },
+    { st: 1, n: 'Frei-Chen Column 3×3', f: (Z, G) => akConv3(Z, G, AK_FCOL) },
+    { st: 1, n: 'Lower Quartile 7×7', f: (Z, G) => akOrder(Z, G, 3, 0.25), out: 1 },
+    { st: 2, n: 'Variance 5×5', f: (Z, G) => akMoment(Z, G, 2, false) },
+    { st: 2, n: 'Frei-Chen Row 3×3', f: (Z, G) => akConv3(Z, G, AK_FROW) },
+    { st: 2, n: 'Median Difference 7×7', md: 270 },
+    { st: 2, n: 'Lower Quartile 7×7', f: (Z, G) => akOrder(Z, G, 3, 0.25), out: 2 },
+    { st: 3, n: 'Standard Deviation 5×5', f: (Z, G) => akMoment(Z, G, 2, true) },
+    { st: 3, n: 'Median Difference 7×7', md: 1000 },
+    { st: 3, n: 'Lower Quartile 7×7', f: (Z, G) => akOrder(Z, G, 3, 0.25), out: 3 }
+  ];
+  /** يشغّل سلسلة سيرفر 2 على دفعات حتى لا تتجمد الواجهة: run(ms) يعمل نحو ms ميلي ثانية، ويعيد true عند انتهاء السلسلة.
+   *  out[0..2] نواتج المراحل الثلاث، وdone ÷ total نسبة التقدم، وstep الخطوة الجارية وpass تمريرتها.
+   *  «Median Difference × N» بقراءتين، لأن مواصفة Number of Passes في Surfer لم تُراجَع هنا:
+   *  seq: كل تمريرة على ناتج السابقة (Y ← Y − وسيط Y). على شبكات SRTM حقيقية تتضخم القيم حتى 10¹⁴ ويغيّر ضجيج 1 سم 85% من الأشكال.
+   *  وإلا: يُكرر الوسيط N مرة ثم يُطرح من مدخل الخطوة (Y − وسيطᴺ Y)، والناتج ثابت (يبقى 96–97% من الأشكال).
+   *  التكرار يتوقف حين لا تتغير أي عقدة، فالتمريرات الباقية لا تغيّر شيئاً والنتيجة مطابقة */
+  function akinciRunner(Z, G, h, seq) {
+    const N = G * G, mem = new Int32Array(N);
+    let cur = Float64Array.from(Z), tmp = new Float64Array(N), M = null;
+    const R = { out: [], total: AK_STEPS.reduce((s, t) => s + (t.md || 1), 0), done: 0, i: 0, pass: 0, step: AK_STEPS[0], seq: !!seq };
+    R.run = ms => {
+      const t0 = Date.now();
+      while (R.i < AK_STEPS.length) {
+        const s = AK_STEPS[R.i];
+        if (s.md) {
+          if (!R.pass) { mem.fill(-1); if (!seq) M = Float64Array.from(cur); }
+          let still = false;
+          if (seq) { akMedDiff(cur, G, 3, tmp, mem); const t = cur; cur = tmp; tmp = t; }
+          else {
+            akMedDiff(M, G, 3, tmp, mem, true);
+            still = true;
+            for (let i = 0; i < N; i++) if (tmp[i] !== M[i]) { still = false; break; }
+            const t = M; M = tmp; tmp = t;
+          }
+          R.done++;
+          if (++R.pass < s.md && !still) { if (Date.now() - t0 >= ms) return false; continue; }
+          R.done += s.md - R.pass;
+          R.pass = 0;
+          if (!seq) { for (let i = 0; i < N; i++) tmp[i] = cur[i] - M[i]; cur = tmp; tmp = new Float64Array(N); M = null; }
+        } else { cur = s.f(cur, G, h); R.done++; }
+        if (s.out) R.out[s.out - 1] = Float64Array.from(cur);
+        R.step = AK_STEPS[++R.i];
+        if (Date.now() - t0 >= ms) break;
+      }
+      return R.i >= AK_STEPS.length;
+    };
+    return R;
+  }
+  /** السلسلة كلها دفعة واحدة (للاختبار والتحقق) */
+  const akinciChain = (Z, G, h, seq) => { const R = akinciRunner(Z, G, h, seq); R.run(Infinity); return R.out; };
+  /** الشبكة نفسها مع ضجيج غاوسي صغير σ ثابت البذرة: يعاد عليها الحساب لفحص ثبات الأشكال */
+  function akJitter(Z, sigma, seed) {
+    const rnd = seededRandom(seed || 7), o = new Float64Array(Z.length);
+    for (let i = 0; i < Z.length; i++) o[i] = Z[i] + sigma * Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
+    return o;
+  }
+  /** ثبات الأشكال: نسبة العقد الظاهرة في المرحلة 3 من الحساب الأول (A) التي تبقى ظاهرة في الحساب على الشبكة المهزوزة (B).
+   *  الصدفة وحدها تعطي نحو 1 − hide */
+  function akinciStable(A, B, hide) {
+    const vis = S => { const md = quantileOf(S, [0.5])[0], D = Float64Array.from(S, v => Math.abs(v - md)), t = quantileOf(D, [hide])[0]; return i => D[i] > t; };
+    const a = vis(A), b = vis(B);
+    let n = 0, k = 0;
+    for (let i = 0; i < A.length; i++) if (a(i)) { n++; if (b(i)) k++; }
+    return n ? k / n : 0;
+  }
+  /** أشكال سيرفر 2 في المرحلة الأخيرة: ما يبقى ظاهراً بعد إخفاء الخلفية، أي العقد التي يتجاوز فيها |S − الوسيط| شريحةَ hide من المساحة
+   *  (0.95: تظهر أقوى 5%)، في مناطق متصلة لا تقل عن minCells عقدة ولا تلامس حافة الشبكة، مرتبة بالشدة × جذر المساحة.
+   *  ومعها فحص AKINCI بـ Track Cursor: in1 وin2 نسبة عقد الشكل الواقعة ضمن عقدتين من بقعة ظاهرة في المرحلتين 1 و2،
+   *  وch1 وch2 النسبة نفسها لعقد الخريطة كلها (ما تعطيه الصدفة).
+   *  len وwid امتداد الشكل على محوره الطويل والقصير (بالعقد، من تباين مواضع عقده)، وang زاوية المحور الطويل، وz قيمة المرحلة 3 عند الذروة */
+  function akinciShapes(st, G, hide, minCells) {
+    const dev = st.map(S => {
+      const md = quantileOf(S, [0.5])[0], A = new Float64Array(S.length);
+      for (let i = 0; i < S.length; i++) A[i] = Math.abs(S[i] - md);
+      return { A, md, thr: quantileOf(A, [hide])[0] };
+    });
+    const vis = d => p => d.A[p] > d.thr, L = dev[2], mc = minCells || 4;
+    // ما حول بقع المرحلتين 1 و2 (مناطق لا تقل عن mc عقدة) ضمن عقدتين؛ والنقاط المتفرقة لا تُحسب لأنها تملأ الخريطة صدفةً
+    const zone = d => {
+      const B = new Uint8Array(G * G), D = new Uint8Array(G * G);
+      for (const c of components(vis(d), G).comps) if (c.n >= mc) for (const p of c.px) B[p] = 1;
+      let k = 0;
+      for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+        let ok = 0;
+        for (let dy = -2; dy <= 2 && !ok; dy++) for (let dx = -2; dx <= 2 && !ok; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < G && yy < G && B[yy * G + xx]) ok = 1; }
+        if ((D[y * G + x] = ok)) k++;
+      }
+      return { D, cov: k / (G * G) };
+    };
+    const Z1 = zone(dev[0]), Z2 = zone(dev[1]), frac = (z, c) => c.px.reduce((t, p) => t + z.D[p], 0) / c.px.length;
+    const out = [];
+    for (const c of components(vis(L), G).comps) {
+      // الملاصق لحافة الشبكة (ضمن 3 عقد، نصف نافذة 7 × 7) أثرٌ لمدّ الحواف في الفلاتر
+      if (c.n < mc || c.x0 < 3 || c.y0 < 3 || c.x1 > G - 4 || c.y1 > G - 4) continue;
+      let sxx = 0, syy = 0, sxy = 0, pk = c.px[0];
+      for (const p of c.px) { const dx = p % G - c.cx, dy = ((p / G) | 0) - c.cy; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; if (L.A[p] > L.A[pk]) pk = p; }
+      const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy), ux = Math.cos(ang), uy = Math.sin(ang);
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (const p of c.px) {
+        const dx = p % G - c.cx, dy = ((p / G) | 0) - c.cy, a = dx * ux + dy * uy, b = dy * ux - dx * uy;
+        if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b;
+      }
+      out.push({ n: c.n, cx: c.cx, cy: c.cy, px: pk % G, py: (pk / G) | 0, ang, len: a1 - a0 + 1, wid: b1 - b0 + 1, z: st[2][pk], sign: st[2][pk] >= L.md ? 1 : -1,
+        peak: L.A[pk], in1: frac(Z1, c), in2: frac(Z2, c), ch1: Z1.cov, ch2: Z2.cov });
+    }
+    return { shapes: out.sort((a, b) => b.peak * Math.sqrt(b.n) - a.peak * Math.sqrt(a.n)), dev };
+  }
+  /** المقطع العرضي لشكل على الشبكة الأصلية Z (G × G، خطوة h م)، عمودياً على محوره الطويل عبر مركزه، كما في دليل AKINCI
+   *  (Profile على شبكة Kriging الأصلية لا المفلترة، بطول يدخل فيه من الجانبين أرض لا يشملها الشكل). sh بعقد شبكة Z نفسها.
+   *  يعيد s (م من المركز) وz، ومقاييس الشكل بوحدة Z: low حفرة أم مرتفع، rel عمقه حتى أخفض حافتيه (أو ارتفاعه فوق أعلى جانبيه)،
+   *  SL وSR أشد ميل في كل جانب (%)، flat انحراف النصف الأوسط ÷ العمق، rim علو الحافة فوق الأرض البعيدة، wid وlen بالمتر */
+  function akinciProfile(Z, G, h, sh) {
+    const W = Math.max(2, sh.wid), half = Math.max(1.5 * W, W / 2 + 4), ux = -Math.sin(sh.ang), uy = Math.cos(sh.ang), s = [], z = [];
+    for (let t = -half; t <= half + 1e-9; t += 0.5) {
+      const x = sh.cx + t * ux, y = sh.cy + t * uy;
+      if (x < 0 || y < 0 || x > G - 1 || y > G - 1) continue;
+      s.push(t * h); z.push(bilinearAt(Z, G, G, x, y));
+    }
+    const hw = W / 2 * h, a = [[], [], []];
+    s.forEach((v, i) => a[Math.abs(v) <= hw ? 0 : v < 0 ? 1 : 2].push(i));
+    const [inn, Ls, Rs] = a, base = { s, z, hw, wid: W * h, len: sh.len * h, ok: false };
+    if (inn.length < 2 || !Ls.length || !Rs.length) return base;
+    const val = ix => ix.map(i => z[i]), med = v => { const b = v.slice().sort((p, q) => p - q); return b[b.length >> 1]; };
+    const zi = val(inn), zl = val(Ls), zr = val(Rs), low = med(zi) < med(zl.concat(zr));
+    const rel = low ? Math.min(Math.max(...zl), Math.max(...zr)) - Math.min(...zi) : Math.max(...zi) - Math.max(Math.min(...zl), Math.min(...zr));
+    let SL = 0, SR = 0;
+    for (let i = 1; i < s.length; i++) { const g = Math.abs(z[i] - z[i - 1]) / (s[i] - s[i - 1]) * 100; if (s[i] <= 0) SL = Math.max(SL, g); else SR = Math.max(SR, g); }
+    const core = inn.filter(i => Math.abs(s[i]) <= hw / 2).map(i => z[i]), mc = core.reduce((p, q) => p + q, 0) / (core.length || 1);
+    const sdc = core.length > 1 ? Math.sqrt(core.reduce((p, q) => p + (q - mc) * (q - mc), 0) / core.length) : 0;
+    const rimOf = side => { const nz = side.filter(i => Math.abs(s[i]) <= 2 * hw).map(i => z[i]), fz = side.filter(i => Math.abs(s[i]) > 2 * hw).map(i => z[i]); return nz.length && fz.length ? Math.max(...nz) - med(fz) : NaN; };
+    return Object.assign(base, { ok: true, low, rel: Math.max(0, rel), SL, SR, sym: SL + SR > 0 ? Math.abs(SL - SR) / (SL + SR) : 0,
+      flat: rel > 0 ? sdc / rel : NaN, rim: low ? Math.max(0, (rimOf(Ls) + rimOf(Rs)) / 2) : NaN });
+  }
+  /** شروط الهدف في دليل AKINCI (جدول التمييز 5.1 وبطاقة التقييم 8.3) على شكل sh ومقطعه pr.
+   *  elev: Z ارتفاع بالمتر (وإلا فشروط العمق والميل لا تنطبق)، وnoise أصغر عمق يتجاوز ضجيج هذه البيانات بالمتر */
+  function akinciChecks(sh, pr, elev, noise) {
+    const d = pr.ok && pr.low, c = [
+      { k: 'same', ok: sh.in1 >= 0.5 && sh.in2 >= 0.5 && sh.in1 >= 2 * sh.ch1 && sh.in2 >= 2 * sh.ch2 },
+      { k: 'lw', ok: sh.len / sh.wid <= 4 }
+    ];
+    if (elev) c.push(
+      { k: 'dep', ok: d && pr.rel > 1 },
+      { k: 'noise', ok: pr.ok && pr.rel >= noise },
+      { k: 'edge', ok: pr.ok && Math.max(pr.SL, pr.SR) > 100 },
+      { k: 'flat', ok: d && pr.flat < 0.1 },
+      { k: 'rim', ok: d && pr.rim >= 0.2 && pr.rim <= 1 },
+      { k: 'wd', ok: d && pr.rel > 0 && pr.wid / pr.rel >= 0.5 && pr.wid / pr.rel <= 3 }
+    );
+    return c;
+  }
+
   /** ميل واتجاه وإضاءة تلية بطريقة Horn */
   function terrainDerivatives(E, N, cs) {
     const slope = new Float32Array(N * N), shade = new Float32Array(N * N);
@@ -3885,6 +4149,7 @@
     flowChildren, upstreamTouchesEdge, kirpichTc, scsRunoff, scsPeak, basinAnalysis, reservoirCurve, damFill,
     project, unproject, metersPerPixel, squareBox, zoomForSide, tilesForBox, TILE,
     layerContrast, layerVARI, layerEdges, sampleDEM, terrainDerivatives, stats, crop, copItemId, copPlan, copPut, copAt, parseNpy, demDiff, markConfirmed, wbReleases, wbChanges, wbMetaUrl, wbMetaParse, s2Stops,
+    akinciRunner, akinciChain, akinciShapes, akinciProfile, akinciChecks, akJitter, akinciStable, AK_STEPS, akDeriv, akConv3, akKirsch, akOrder, akMoment, akMedDiff, AK_FROW, AK_FCOL,
     layerSlope, layerContours, layerWater, contours, contourInterval, fillDepressions, flowRouting,
     SLOPE_CLASSES, RAMP_GREEN, RAMP_ELEV, RAMP_WATER, terrarium,
     crc32, zipStore, unzip, buildKML, parseKML, xmlEsc,
