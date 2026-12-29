@@ -2952,6 +2952,39 @@
   }
   const RAMP_SURFER = ramp([[0, 40, 30, 130], [0.12, 30, 80, 220], [0.25, 20, 150, 240], [0.38, 20, 200, 200], [0.5, 60, 200, 90], [0.62, 170, 220, 40], [0.74, 250, 210, 40], [0.86, 245, 120, 30], [1, 190, 20, 30]]);
   const RAMP_RESID = ramp([[0, 33, 72, 160], [0.25, 103, 169, 207], [0.5, 247, 247, 247], [0.75, 239, 138, 98], [1, 178, 24, 43]]);
+  /* تدرجات Surfer الاختيارية. rainbow (CET-R4) وfire (CET-L3): Peter Kovesi، CET Perceptually Uniform Colour Maps،
+     عبر حزمة colorcet، رخصة CC BY 4.0. batlow وvik: Copyright (c) 2020 Fabio Crameri، Scientific colour maps، رخصة MIT.
+     النصوص الكاملة في LICENSES-colormaps.txt. كل تدرج عقد متساوية البعد، ست خانات لكل لون، أُخذت من جداول 256 لوناً بخطأ استيفاء ≤ 4 من 255 */
+  const hexRamp = h => { const n = h.length / 6; return ramp(Array.from({ length: n }, (_, i) => [i / (n - 1)].concat([0, 2, 4].map(j => parseInt(h.slice(i * 6 + j, i * 6 + j + 2), 16))))); };
+  // نطاقات حادة (تصميم التطبيق): لون واحد لكل نطاق، فيظهر أي تغيّر صغير حلقاتٍ متتالية كما في صور قنوات «المسح الفضائي»
+  const SF_BANDS = [[0.3, 168, 214, 150], [0.42, 30, 130, 60], [0.52, 255, 255, 255], [0.62, 30, 60, 230], [0.72, 12, 12, 12], [0.82, 220, 20, 30], [0.92, 250, 220, 30], [1, 120, 240, 255]];
+  const SF_PALS = {
+    rainbow: hexRamp('04006c04007804008405009105019c0603a70709b10911b90b18c10d1fc90e25d1102bd81131e01237e8143dee1845f01d50eb205cde1c68ce1173bc057daa108596218d802b9468309b5031a13837a72243ad1152b10861b5066fba057dbe058ac20493c504a0c904accd03b8d103c4d502d0d902dcdc02e7df02f0de03f7da05fad408fbcc0bfbc40efbbc10fcb412fcac13fca315fc9a15fc9116fc8815fd7e13fe7312fe6810fe5b0ffe4e0efd3f0dfa320df5270dee1f0de6170dde100dd7050d'),
+    fire: hexRamp('0000001600002200002b00003200003900003f00004501004b01005101005701005d01006301006a01007002007702007e02008403008b03009203009904009f0400a60500ad0500b40600bc0700c30800ca0900d10a00d80b00e00d00e71000ed1500f21b00f62600f93200fb3e00fd4900fe5400fe5d00ff6700ff6f00ff7800ff8000ff8800ff8f00ff9700ff9e01ffa501ffac01ffb202ffb903ffc004ffc605ffcc06ffd307ffd909ffdf0bffe50effec13fff21ffff73cfffc72fffebbffffff'),
+    batlow: hexRamp('0119590a2a5c0e375e114360144d621957622260612d675d3c6d564d734d5d78446f7d3a82823195872cab8c2dbe9035d29343e49756f19d6bfaa485fdac9cfdb4b4fdbccbfcc3e1faccfa'),
+    vik: hexRamp('020a270815310e1d3a142442192c4a1e3352223a592742612c496831516f3658773a5f7e3f6685436d8c4874934c7a995181a05788a65f8fac6996b1739db67da4bc88acc193b4c79fbccdaac4d3b6ccd9c3d5e0cfdde6dbe6ece7eef2f2f4f6f7f5f4f6f1eef2e8e3eddfd8e8d6cde2cdc2ddc3b6d8baabd3b1a1cea996c9a08bc49781bf8f77bb876db67f64b0785ca97156a26b529b654d935e498c58448451407c4b3b7444366c3d3163362c5b2f2752272249201c4018173711132f0b0d270408'),
+    bands: ramp(SF_BANDS.flatMap((b, i) => [[i ? SF_BANDS[i - 1][0] : 0].concat(b.slice(1)), b]))
+  };
+  /** ملف ألوان Surfer ‎.clr: السطر الأول «ColorMap 1 1» أو «ColorMap 2 1»، ثم عقدة في كل سطر: الموضع (0 إلى 100% من مدى القيم) وR G B،
+   *  ويضيف الإصدار 2 شفافية العقدة A (0 إلى 255). يعيد {stops: [[t, r, g, b]], alpha: [[t, 0..1]] أو null}، وt من 0 إلى 1.
+   *  shortcut: عقد الشفافية المنفصلة «الموضع الشفافية» (Opacity Mapping في الإصدارات الحديثة) تُقرأ بلا مواصفة موثّقة، ومقياسها يُستنتج من أكبر قيمة؛ يُراجَع عند توفر ملف حقيقي */
+  function parseCLR(text) {
+    const L = normDigits(String(text || '')).replace(/^\uFEFF/, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (!L.length || !/^colou?rmap\b/i.test(L[0])) return { err: 'ليس ملف ألوان Surfer (يبدأ بـ ColorMap)' };
+    const rows = L.slice(1).map(l => l.split(/[\s,;]+/).map(Number)).filter(r => r.every(Number.isFinite));
+    const col = rows.filter(r => r.length >= 4), op = rows.filter(r => r.length === 2);
+    if (col.length < 2) return { err: 'يحتاج الملف عقدتي لون على الأقل' };
+    const ps = Math.max(...col.concat(op).map(r => r[0])) > 1.0001 ? 100 : 1, by = (a, b) => a[0] - b[0];
+    const c01 = v => Math.min(1, Math.max(0, v)), c255 = v => Math.min(255, Math.max(0, v));
+    // عقدة عند 0 وعند 1 حتى لا يُستقرأ خارج المدى
+    const ends = s => { s.sort(by); if (s[0][0] > 0) s.unshift([0].concat(s[0].slice(1))); if (s[s.length - 1][0] < 1) s.push([1].concat(s[s.length - 1].slice(1))); return s; };
+    const stops = ends(col.map(r => [c01(r[0] / ps), c255(r[1]), c255(r[2]), c255(r[3])]));
+    let alpha = null;
+    if (op.length) { const m = Math.max(...op.map(r => r[1])), s = m <= 1 ? 1 : m <= 100 ? 100 : 255; alpha = op.map(r => [c01(r[0] / ps), c01(r[1] / s)]); }
+    else if (col.some(r => r.length >= 5)) { const s = Math.max(...col.map(r => r.length >= 5 ? r[4] : 0)) <= 1 ? 1 : 255; alpha = col.map(r => [c01(r[0] / ps), r.length >= 5 ? c01(r[4] / s) : 1]); }
+    if (alpha && alpha.every(a => a[1] > 0.999)) alpha = null;
+    return { stops, alpha: alpha && ends(alpha) };
+  }
 
   /* ---------- v2.2 تحليل Surfer: متغيرات المعادلات والطبقات الست ---------- */
   /** TPI مؤشر الموضع الطبوغرافي: قيمة العقدة ناقص متوسط جوارها المربع بنصف قطر r عقدة (بلا العقدة نفسها) */
@@ -3173,16 +3206,20 @@
     const l0 = lines[0], sep = l0.includes('\t') ? '\t' : l0.includes(';') ? ';' : l0.includes(',') ? ',' : /\s+/;
     const split = l => l.split(sep).map(c => { c = c.trim().replace(/^"|"$/g, ''); return sep === ',' ? c : c.replace(',', '.'); });
     const isNum = c => c !== '' && Number.isFinite(+c), head = split(l0), hasHead = head.some(c => c && !isNum(c));
-    let a = 0, b = 1, v = 2, kind = null, xy = false;
+    let a = 0, b = 1, v = 2, kind = null, xy = false, elev = null, named = false;
     if (hasHead) {
       const H = head.map(h => h.toLowerCase()), find = res => H.findIndex(h => res.some(r => r.test(h)));
       const lat = find([/^lat/, /عرض/]), lon = find([/^lon/, /^lng/, /^long/, /طول/]);
       const e = find([/^east/, /^e$/, /^x$/]), nn = find([/^north/, /^n$/, /^y$/]);
       const vv = find([/^val/, /^z$/, /^v$/, /read/, /قيمة/, /قراءة/, /^mag/, /^nt$/]);
+      // عمود الارتفاع لا يُقرأ إلا إن لم يوجد عمود قراءة، ويُعلَّم لأن مصدره غالباً نموذج ارتفاع فضائي (GPS Visualizer وأمثاله)
+      const ve = vv < 0 ? find([/^alt/, /^elev/, /^ele$/, /^height/, /ارتفاع/]) : -1;
       if (lat >= 0 && lon >= 0) { kind = 'll'; a = lat; b = lon; }
       else if (e >= 0 && nn >= 0) { kind = 'utm'; a = e; b = nn; xy = /^[xy]$/.test(H[e]); }
-      v = vv >= 0 ? vv : [0, 1, 2, 3, 4].find(i => i !== a && i !== b && i < head.length);
+      v = vv >= 0 ? vv : ve >= 0 ? ve : [0, 1, 2, 3, 4].find(i => i !== a && i !== b && i < head.length);
       if (v == null) return { pts: [], err: 'لم أجد عمود القيمة' };
+      if (ve >= 0) elev = H[0] === 'type' ? 'gpsv' : 'elev';
+      named = vv >= 0 || ve >= 0;
     }
     const rows = [];
     for (let i = hasHead ? 1 : 0; i < lines.length; i++) {
@@ -3191,14 +3228,30 @@
     }
     const skipped = lines.length - (hasHead ? 1 : 0) - rows.length;
     if (!rows.length) return { pts: [], err: 'لا توجد صفوف رقمية', skipped };
-    const deg = (i, lim) => rows.every(r => Math.abs(r[i]) <= lim);
+    const deg = (i, lim) => rows.every(r => Math.abs(r[i]) <= lim), guessed = !kind;
     if (!kind || xy) {
       if (xy && deg(0, 180) && deg(1, 90)) { kind = 'll'; rows.forEach(r => { const t = r[0]; r[0] = r[1]; r[1] = t; }); }
       else if (!kind && deg(0, 90) && deg(1, 180)) kind = 'll';
       else if (!kind && deg(0, 180) && deg(1, 90)) { kind = 'll'; rows.forEach(r => { const t = r[0]; r[0] = r[1]; r[1] = t; }); }
       else kind = 'utm';
     }
-    return { kind, skipped, pts: rows.map(r => kind === 'll' ? { lat: r[0], lng: r[1], v: r[2] } : { E: r[0], N: r[1], v: r[2] }) };
+    // بلا عناوين وكلا العمودين أقل من 90: قد يكون الأول خط الطول (ملفات Surfer ‎.dat: X ثم Y)، فيجرّب التطبيق الترتيبين
+    const amb = guessed && kind === 'll' && deg(0, 90) && deg(1, 90);
+    return { kind, skipped, elev, named, amb, pts: rows.map(r => kind === 'll' ? { lat: r[0], lng: r[1], v: r[2] } : { E: r[0], N: r[1], v: r[2] }) };
+  }
+  /** انحراف القراءات {x, y, v} عن مستويها الأقرب بالمربعات الصغرى: تباينها بعد إزالة ميلها العام */
+  function planeResidualSD(pts) {
+    const n = pts.length;
+    if (n < 3) return NaN;
+    let mx = 0, my = 0, mv = 0;
+    for (const p of pts) { mx += p.x; my += p.y; mv += p.v; }
+    mx /= n; my /= n; mv /= n;
+    let xx = 0, yy = 0, xy = 0, xv = 0, yv = 0;
+    for (const p of pts) { const x = p.x - mx, y = p.y - my, v = p.v - mv; xx += x * x; yy += y * y; xy += x * y; xv += x * v; yv += y * v; }
+    const D = xx * yy - xy * xy, ok = D > 1e-9 * (xx * yy || 1), b = ok ? (xv * yy - yv * xy) / D : 0, c = ok ? (yv * xx - xv * xy) / D : 0;
+    let s = 0;
+    for (const p of pts) { const r = p.v - mv - b * (p.x - mx) - c * (p.y - my); s += r * r; }
+    return Math.sqrt(s / n);
   }
   // ألوان الطبقات الست: المسح الطيفي، والأحمر، والحواف، وخطوط التساوي الخمسة، والذهبي والزمردي للقيم القصوى
   const RAMP_SCAN = ramp([[0, 0, 0, 0], [0.18, 8, 36, 10], [0.34, 52, 120, 28], [0.5, 164, 217, 50], [0.62, 240, 180, 30], [0.74, 222, 28, 32], [0.86, 255, 70, 60], [0.9, 64, 232, 255], [1, 255, 255, 255]]);
@@ -3685,8 +3738,8 @@
     utmInverse, toUTM, utmText, mgrsText, mgrsToLatLng, dmsText, parseGrid, parseHemi, headingFromOrientation, magDeclination,
     ramp, zstdDecompress, ZsBits, AEF, AEF_LUT, aefWindow, aefPixelLL, aefChunks, aefShardPath, aefIndex, aefPlace, aefDequant, aefMean, aefSimilarity, aefChange, aefKMeans, aefRGB, seededRandom,
     niceInterval, contourLevels, gaussBlur, bilinearAt, gridStats, planeFit, residualGrid, anomalyZones, hillshadeGrid, surferGRD, project3D, edgeNodes, resampleGrid,
-    chainIsolines, utmSquare, gridAffine, utmWKT, surferSpacing, RAMP_SURFER, RAMP_RESID,
-    tpiGrid, sobelGrid, quantileOf, bilinearNaN, fillGaps, S2_SURFER, S2_SURFER_KEYS, s2SurferIndices, rednessRGBA, anomalyMask, compositeIndex, idwGrid, parseXYZ,
+    chainIsolines, utmSquare, gridAffine, utmWKT, surferSpacing, RAMP_SURFER, RAMP_RESID, SF_PALS, parseCLR,
+    tpiGrid, sobelGrid, quantileOf, bilinearNaN, fillGaps, S2_SURFER, S2_SURFER_KEYS, s2SurferIndices, rednessRGBA, anomalyMask, compositeIndex, idwGrid, parseXYZ, planeResidualSD,
     normAbs, zGlobal, specContrast, agreement, confMask, localZ,
     RAMP_SCAN, RAMP_HOT, RAMP_EDGE, ISO5, SF_GOLD, SF_EMERALD,
     S1_ASIG, S1_COMBOS, S1_INDICES, toDb, parseNpy, s1Sigma0, leeFilter, otsu, waterMap, seaMaskVH, floodChange, components, detectShips, darkSpots, nextPasses

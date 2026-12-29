@@ -1,0 +1,42 @@
+Colour maps used in the Surfer section of this app (core.js: SF_PALS)
+=====================================================================
+
+1) batlow, vik — Scientific colour maps by Fabio Crameri
+   Taken from the cmcrameri 2.0.2 package (PyPI), which bundles the maps.
+   Each 256-colour table was resampled to evenly spaced nodes (batlow 25, vik 65);
+   linear interpolation between the nodes stays within 1.4/255 of the original.
+   Citation: Crameri, F. (2018). Scientific colour maps. Zenodo. https://doi.org/10.5281/zenodo.1243862
+
+MIT License
+
+Colormaps in cmcrameri/cm/cmaps:
+Copyright (c) 2020 Fabio Crameri
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+2) rainbow (CET-R4, rainbow_bgyr_10_90_c83) and fire (CET-L3, linear_kryw_0_100_c71) —
+   CET Perceptually Uniform Colour Maps by Peter Kovesi
+   Taken from the colorcet 3.2.1 package (PyPI, HoloViz).
+   Licence: Creative Commons Attribution 4.0 International (CC BY 4.0),
+   https://creativecommons.org/licenses/by/4.0/
+   Changes: each 256-colour table was resampled to 65 evenly spaced nodes;
+   linear interpolation between the nodes stays within 4/255 of the original.
+   Citation: Peter Kovesi. Good Colour Maps: How to Design Them. arXiv:1509.03700 [cs.GR], 2015.
+
+3) bands — designed for this app; not derived from any third-party colour file.

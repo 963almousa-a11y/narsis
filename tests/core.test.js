@@ -164,3 +164,60 @@ test('التباين الطيفي يُقاس من متوسط المربع لا �
   assert.ok(bare[3] > 2 * bare[0] && isNaN(bare[4]));
   assert.equal(NC.specContrast(Float32Array.of(-1, 1), Float32Array.of(-1, 1))[0], 1);
 });
+
+test('ملفات GPS Visualizer وSurfer ‎.dat: عمود الارتفاع يُعلَّم، وترتيب خط الطول أولاً يُعلَّم ملتبساً', () => {
+  const gv = 'type\tlatitude\tlongitude\taltitude (m)\tspeed (km/h)\tslope (%)\tdistance (km)\n' +
+    'T\t33.3243\t36.2040\t741.3\t0\t0\t0\nT\t33.3244\t36.2041\t741.5\t0\t1.2\t0.01\n';
+  let P = NC.parseXYZ(gv);
+  assert.equal(P.kind, 'll'); assert.equal(P.elev, 'gpsv'); assert.equal(P.named, true); assert.equal(P.amb, false);
+  assert.deepEqual(P.pts[0], { lat: 33.3243, lng: 36.204, v: 741.3 });
+  // عمود قراءة مع الارتفاع: القراءة هي القيمة ولا تنبيه
+  P = NC.parseXYZ('lat,lon,alt,mag\n33.3,36.2,740,45012.5\n33.31,36.21,742,45020\n');
+  assert.equal(P.pts[0].v, 45012.5); assert.equal(P.elev, null);
+  P = NC.parseXYZ('lat,lon,elevation\n33.3,36.2,740\n');
+  assert.equal(P.elev, 'elev'); assert.equal(P.pts[0].v, 740);
+  // Surfer ‎.dat بلا عناوين (X خط الطول ثم Y): كلا العمودين أقل من 90 فيبقى الترتيب للتطبيق
+  P = NC.parseXYZ('36.2040 33.3243 741.3\n36.2041 33.3244 741.5\n');
+  assert.equal(P.kind, 'll'); assert.equal(P.amb, true); assert.equal(P.named, false); assert.equal(P.elev, null);
+  // خط طول أكبر من 90 يحسم الترتيب، وترويسة lat,lon صريحة لا التباس فيها
+  P = NC.parseXYZ('120.5 30.2 15\n120.6 30.3 16\n');
+  assert.equal(P.amb, false); assert.equal(P.pts[0].lat, 30.2);
+  assert.equal(NC.parseXYZ('lat,lon,value\n33.3,36.2,5\n').amb, false);
+});
+
+test('تباين القراءات بعد إزالة ميلها العام', () => {
+  const plane = [];
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) plane.push({ x, y, v: 700 + 0.3 * x - 0.2 * y });
+  assert.ok(NC.planeResidualSD(plane) < 1e-9);
+  // انحرافات متعامدة مع المستوي (الأركان +1 والمركز −4): يبقى المستوي نفسه والانحراف √((4 + 16) ÷ 5) = 2
+  const P = [[0, 0, 1], [2, 0, 1], [0, 2, 1], [2, 2, 1], [1, 1, -4]].map(([x, y, d]) => ({ x, y, v: 10 + 3 * x - 2 * y + d }));
+  assert.ok(Math.abs(NC.planeResidualSD(P) - 2) < 1e-9);
+  assert.ok(Number.isNaN(NC.planeResidualSD(P.slice(0, 2))));
+});
+
+test('ملف ألوان Surfer ‎.clr بالإصدارين 1 و2 وعقد الشفافية المنفصلة', () => {
+  let C = NC.parseCLR('ColorMap 1 1\n  0.000000   0   0 255\n 50.000000   0 255   0\n100.000000 255   0   0\n');
+  assert.deepEqual(C.stops, [[0, 0, 0, 255], [0.5, 0, 255, 0], [1, 255, 0, 0]]); assert.equal(C.alpha, null);
+  const f = NC.ramp(C.stops);
+  assert.deepEqual(f(0.25).map(Math.round), [0, 128, 128]);
+  // الإصدار 2: شفافية العقدة 0 إلى 255، وعقد غير مرتبة لا تبدأ من 0
+  C = NC.parseCLR('ColorMap 2 1\n100 255 255 255 255\n20 0 0 0 0\n60 255 0 0 128\n');
+  assert.deepEqual(C.stops.map(s => s[0]), [0, 0.2, 0.6, 1]);
+  assert.deepEqual(C.alpha.map(a => [a[0], +a[1].toFixed(3)]), [[0, 0], [0.2, 0], [0.6, 0.502], [1, 1]]);
+  // عقد شفافية منفصلة بنسبة مئوية، ومواضع كسرية
+  C = NC.parseCLR('ColorMap 2 0 2 2\n0 10 20 30\n1 40 50 60\n0 3\n0.5 100\n');
+  assert.deepEqual(C.stops, [[0, 10, 20, 30], [1, 40, 50, 60]]);
+  assert.deepEqual(C.alpha, [[0, 0.03], [0.5, 1], [1, 1]]);
+  // ملف معتم كله: لا شفافية
+  assert.equal(NC.parseCLR('ColorMap 2 1\n0 0 0 0 255\n100 9 9 9 255\n').alpha, null);
+  assert.ok(NC.parseCLR('lat,lon,value\n1,2,3').err);
+  assert.ok(NC.parseCLR('ColorMap 1 1\n0 0 0 0\n').err);
+});
+
+test('التدرجات الإضافية: الطرفان من الجداول الأصلية، والنطاقات الحادة لون واحد لكل نطاق', () => {
+  const P = NC.SF_PALS, r = c => c.map(Math.round);
+  assert.deepEqual(r(P.fire(0)), [0, 0, 0]); assert.deepEqual(r(P.fire(1)), [255, 255, 255]);
+  assert.deepEqual(r(P.batlow(0)), [1, 25, 89]); assert.deepEqual(r(P.vik(1)), [39, 4, 8]);
+  assert.deepEqual(r(P.rainbow(0)), [4, 0, 108]);
+  assert.deepEqual(r(P.bands(0.1)), r(P.bands(0.29))); assert.deepEqual(r(P.bands(0.31)), [30, 130, 60]); assert.deepEqual(r(P.bands(0.95)), [120, 240, 255]);
+});

@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.4';
+  const VERSION = '2.5';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -3104,17 +3104,25 @@
     try { txt = await file.text(); } catch (e) { return toast('تعذّرت قراءة الملف.'); }
     if (A !== an) return;
     const P = NC.parseXYZ(txt);
-    if (P.err || !P.pts.length) return toast('لم أستطع قراءة النقاط (' + (P.err || 'لا نقاط') + '). الصيغة: lat,lon,value أو easting,northing,value', 8000);
-    const q = an.sq, m = 0.25 * (q.G - 1), pts = [];
-    let out = 0;
-    for (const p of P.pts) {
-      const u = P.kind === 'll' ? NC.utmForward(p.lat, p.lng, q.zone, q.south) : { E: p.E, N: p.N };
-      const x = (u.E - q.E0) / q.h, y = (q.N1 - u.N) / q.h;
-      if (x < -m || y < -m || x > q.G - 1 + m || y > q.G - 1 + m) { out++; continue; }
-      pts.push({ x, y, v: p.v, E: u.E, N: u.N });
-    }
+    if (P.err || !P.pts.length) return toast('لم أستطع قراءة النقاط (' + (P.err || 'لا نقاط') + '). الصيغة: lat,lon,value أو easting,northing,value أو ملف GPS Visualizer', 8000);
+    const q = an.sq, m = 0.25 * (q.G - 1);
+    // ملفات Surfer ‎.dat تبدأ بخط الطول (X)، فإن التبس الترتيب أُخذ الذي يضع في المربع نقاطاً أكثر
+    const place = sw => {
+      const pts = [];
+      let out = 0;
+      for (const p of P.pts) {
+        const u = P.kind === 'll' ? NC.utmForward(sw ? p.lng : p.lat, sw ? p.lat : p.lng, q.zone, q.south) : { E: p.E, N: p.N };
+        const x = (u.E - q.E0) / q.h, y = (q.N1 - u.N) / q.h;
+        if (x < -m || y < -m || x > q.G - 1 + m || y > q.G - 1 + m) { out++; continue; }
+        pts.push({ x, y, v: p.v, E: u.E, N: u.N });
+      }
+      return { pts, out, sw };
+    };
+    let pl = place(false);
+    if (P.amb) { const t = place(true); if (t.pts.length > pl.pts.length) pl = t; }
+    const { pts, out } = pl;
     if (pts.length < 3) return toast('النقاط داخل المربع أقل من 3 (خارجه ' + out + '). تأكد أن الملف لهذا الموقع، وأن الإحداثيات UTM من النطاق ' + q.zone + '.', 8000);
-    S.pts = pts; S.ptsInfo = { n: pts.length, out, skipped: P.skipped || 0, kind: P.kind, name: file.name.length > 28 ? file.name.slice(0, 25) + '…' : file.name };
+    S.pts = pts; S.ptsInfo = { n: pts.length, out, skipped: P.skipped || 0, kind: P.kind, swapped: pl.sw, name: file.name.length > 28 ? file.name.slice(0, 25) + '…' : file.name };
     toast('جارٍ حساب الكريغنغ والتحقق المتقاطع…', 2500);
     await tick(); await tick();
     if (A !== an) return;
@@ -3122,7 +3130,24 @@
     const pg = pts.map(p => ({ x: p.x, y: p.y, v: p.v })), vg = NC.variogram(pg), vgm = NC.fitVariogram(vg), kr = NC.krigeGrid(pg, q.G, vgm, 16);
     S.krig = { vgm, bins: vg.bins, Z: kr.Z, S: kr.S, n: kr.n, cv: NC.crossValidate(pg, 'krig', { vgm }) };
     S.idw = { Z: NC.idwGrid(pts, q.G, 2, 12), cv: NC.crossValidate(pg, 'idw') };
-    const ck = S.krig.cv, ci = S.idw.cv;
+    const ck = S.krig.cv, ci = S.idw.cv, info = S.ptsInfo;
+    let vmax = 0;
+    for (const p of pg) vmax = Math.max(vmax, Math.abs(p.v));
+    // قراءات على مستوٍ تام لا تفاصيل فيها، فلا معنى لنسبة الخطأ إلى تباينها
+    info.sdRes = NC.planeResidualSD(pg);
+    if (!(info.sdRes > 1e-6 * (vmax + 1))) info.sdRes = 0;
+    // ارتفاعات من نموذج فضائي: بالاسم (GPS Visualizer أو عمود altitude)، أو قراءات بلا اسم ناعمة على نحو نادر في قياس الأجهزة:
+    // خطأ تحققها دون 5% من تباينها أو بحجم تقريب أرقامها وحده (GPS Visualizer يقرّب إلى 0.1 م، وأثره q ÷ √12)
+    let qd = 1;
+    while (qd > 1e-6 && !pg.every(p => Math.abs(p.v / qd - Math.round(p.v / qd)) < 1e-6)) qd /= 10;
+    info.elev = P.elev || (!P.named && ck && info.sdRes > 0 && ck.rmse < Math.max(0.05 * info.sdRes, 1.5 * qd / Math.sqrt(12)) && pts.every(p => p.v > -450 && p.v < 9000) ? 'smooth' : null);
+    if (info.elev) {
+      let e0 = Infinity, e1 = -Infinity, n0 = Infinity, n1 = -Infinity;
+      for (const p of pts) { e0 = Math.min(e0, p.E); e1 = Math.max(e1, p.E); n0 = Math.min(n0, p.N); n1 = Math.max(n1, p.N); }
+      // عُقد SRTM بثانية قوسية واحدة يمسّها استيفاء نقاط المسح الثنائي داخل امتداده
+      const cN = 30.87, cE = cN * Math.cos(an.center.lat * Math.PI / 180);
+      info.nInd = Math.max(4, Math.round(((e1 - e0) / cE + 2) * ((n1 - n0) / cN + 2)));
+    }
     S.ptsMethod = ck && ci && ci.rmse < ck.rmse ? 'idw' : 'krig';
     S.Z.pts = S.ptsMethod === 'krig' ? S.krig.Z : S.idw.Z;
     S.Z.pse = S.krig.S;
@@ -3132,7 +3157,8 @@
     delete S.fail.pts; delete S.fail.pse;
     S.v = 'pts';
     sfBuild();
-    toast('حُوّلت ' + pts.length + ' قراءة إلى شبكة ' + (S.ptsMethod === 'krig' ? 'كريغنغ' : 'IDW') + (ck && ci ? ' (الأدق في التحقق المتقاطع)' : '') + (out ? '، وتُركت ' + out + ' خارج المربع' : '') + '.', 5000);
+    toast('حُوّلت ' + pts.length + ' قراءة إلى شبكة ' + (S.ptsMethod === 'krig' ? 'كريغنغ' : 'IDW') + (ck && ci ? ' (الأدق في التحقق المتقاطع)' : '') + (out ? '، وتُركت ' + out + ' خارج المربع' : '') + '.' +
+      (pl.sw ? ' قُرئ العمود الأول خط طول كما في ملفات Surfer.' : '') + (info.elev ? ' تنبيه: ' + (info.elev === 'gpsv' ? 'هذه' : 'قد تكون هذه') + ' ارتفاعات من نموذج فضائي، انظر الملاحظة.' : ''), info.elev ? 9000 : 5000);
   }
   function sfSetMethod(m) {
     const an = A, S = an && an.sf;
@@ -3235,7 +3261,31 @@
     return cv;
   }
   const sfBand = (lv, v) => { let b = 0; while (b < lv.length && lv[b] <= v) b++; return b; };
-  const sfBandColors = n => Array.from({ length: n }, (_, b) => NC.RAMP_SURFER(n === 1 ? 0.5 : b / (n - 1)));
+  // التدرج اللوني لخرائط Surfer من 7 إلى 11، وشفافية الخلفية مثل Opacity Mapping في Surfer؛ يُحفظان للمرات التالية
+  const SF_PAL = [['surfer', 'Surfer (الافتراضي)'], ['rainbow', 'قوس قزح متوازن CET-R4'], ['fire', 'النار CET-L3 (أسود فأحمر فأصفر)'], ['batlow', 'batlow (Crameri)'], ['vik', 'vik متباعد (Crameri)'], ['bands', 'نطاقات حادة عالية التباين'], ['clr', 'ملف ‎.clr']];
+  const SF_BG = [['', 'بلا شفافية'], ['lo', 'إخفاء القيم الدنيا'], ['hi', 'إخفاء القيم العليا'], ['mid', 'إخفاء الوسط']], SF_PALK = ['fill', 'cimg', 'shade', 's3d', 'w3d'];
+  const sfLook = { pal: store.get('sfPal', 'surfer'), bg: store.get('sfBg', ''), p: store.get('sfBgP', 40), clr: store.get('sfClr', null) };
+  function sfRampOf(V, id) {
+    const L = sfLook;
+    if (L.pal === 'clr' && L.clr) return L.clr.fn || (L.clr.fn = NC.ramp(L.clr.stops));
+    return NC.SF_PALS[L.pal] || (id === 'shade' && V.elev ? NC.RAMP_ELEV : NC.RAMP_SURFER);
+  }
+  // عتامة الموضع t من مقياس الألوان (0 إلى 1): شفافية ملف ‎.clr × إخفاء الخلفية، بحافة ناعمة عرضها 4% من المقياس
+  function sfAlpha(t) {
+    const L = sfLook, c = L.pal === 'clr' && L.clr && L.clr.alpha, p = L.p / 100, s = x => Math.min(1, Math.max(0, x / 0.04));
+    let o = c ? (L.clr.afn || (L.clr.afn = NC.ramp(c.map(([q, v]) => [q, v, v, v]))))(t)[0] : 1;
+    if (L.bg === 'lo') o *= s(t - p); else if (L.bg === 'hi') o *= s(1 - p - t); else if (L.bg === 'mid') o *= s(Math.abs(t - 0.5) - p / 2);
+    return o;
+  }
+  const sfTransp = () => !!sfLook.bg || !!(sfLook.pal === 'clr' && sfLook.clr && sfLook.clr.alpha);
+  const sfBandColors = (n, V) => { const rp = sfRampOf(V, 'fill'); return Array.from({ length: n }, (_, b) => rp(n === 1 ? 0.5 : b / (n - 1))); };
+  // الطبقة الشفافة فوق صورة القمر في الصفحة المحفوظة، كما تظهر فوق الخريطة وفي Google Earth
+  function sfOnBase(an, R, cv) {
+    const base = sfBaseImage(an, R), m = sfCanvas(R, R), x = m.getContext('2d');
+    if (base) { x.drawImage(base, 0, 0); sfFree(base); } else { x.fillStyle = '#e9ecef'; x.fillRect(0, 0, R, R); }
+    x.drawImage(cv, 0, 0);
+    return m;
+  }
   function sfLines(x, chains, kk, style) {
     x.lineCap = 'round'; x.lineJoin = 'round';
     for (const pass of [0, 1]) for (const ch of chains) {
@@ -3335,7 +3385,7 @@
     const S = an.sf, a = S.a, q = an.sq, Z0 = S.Z[S.v], G2 = k === 4 ? Math.min(q.G, 121) : 61, Z = NC.resampleGrid(Z0, q.G, G2), dn = SF_VARS[S.v].down;
     if (a.clip) for (let i = 0; i < Z.length; i++) Z[i] = Math.min(a.hi, Math.max(a.lo, Z[i]));
     if (dn) for (let i = 0; i < Z.length; i++) Z[i] = -Z[i];
-    const pr = NC.project3D(Z, G2, { az: SF_VIEWS[S.view].az, tilt: 30, height: a.rel }), bx = pr.box, padL = 120, padR = 20, padY = 34;
+    const pr = NC.project3D(Z, G2, { az: SF_VIEWS[S.view].az, tilt: 30, height: a.rel }), bx = pr.box, padL = 120, padR = 20, padY = 34, rp = sfRampOf(SF_VARS[S.v], 's3d');
     const sc = Math.min((W3 - padL - padR) / (bx.x1 - bx.x0), (H3 - 2 * padY) / (bx.y1 - bx.y0));
     const ox = padL + ((W3 - padL - padR) - (bx.x1 - bx.x0) * sc) / 2 - bx.x0 * sc, oy = padY + ((H3 - 2 * padY) - (bx.y1 - bx.y0) * sc) / 2 + bx.y1 * sc;
     const X = i => ox + pr.sx[i] * sc, Y = i => oy - pr.sy[i] * sc, YB = i => oy - pr.by[i] * sc;
@@ -3349,11 +3399,11 @@
       const avg = (Z[j[0]] + Z[j[1]] + Z[j[2]] + Z[j[3]]) / 4;
       if (k === 4) {
         const dzx = (zm(Z[j[1]]) + zm(Z[j[2]]) - zm(Z[j[0]]) - zm(Z[j[3]])) / (2 * cs), dzn = (zm(Z[j[0]]) + zm(Z[j[1]]) - zm(Z[j[2]]) - zm(Z[j[3]])) / (2 * cs);
-        const l = Math.hypot(dzx, dzn, 1), sh = 0.42 + 0.66 * Math.max(0, (-dzx * Lx - dzn * Ly + Lz) / l), c = NC.RAMP_SURFER(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg).map(v => Math.min(255, v * sh));
+        const l = Math.hypot(dzx, dzn, 1), sh = 0.42 + 0.66 * Math.max(0, (-dzx * Lx - dzn * Ly + Lz) / l), c = rp(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg).map(v => Math.min(255, v * sh));
         x.fillStyle = x.strokeStyle = rgb(c); x.lineWidth = 0.7; x.fill(); x.stroke();
       } else {
         x.fillStyle = '#fff'; x.fill();
-        x.strokeStyle = rgb(NC.RAMP_SURFER(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg).map(v => v * 0.78)); x.lineWidth = 1.1; x.stroke();
+        x.strokeStyle = rgb(rp(dn ? (pr.max - avg) / rg : (avg - pr.min) / rg).map(v => v * 0.78)); x.lineWidth = 1.1; x.stroke();
       }
     }
     // الجوانب الأمامية من السطح حتى القاعدة
@@ -3459,7 +3509,7 @@
     if (id === 'match') return { kind: 'cats', items: [[NC.SF_EMERALD, V.hi], [[0, 0, 0], V.lo]] };
     if (id === 'fill') return { kind: 'bands', lv: a.lv, cols: a.cols, dec: a.dec };
     if (id === 'resid') { const sp = 2.5 * (a.res.sd || 1); return { kind: 'ramp', fn: NC.RAMP_RESID, lo: -sp, hi: sp, sign: true }; }
-    return { kind: 'ramp', fn: id === 'shade' && V.elev ? NC.RAMP_ELEV : NC.RAMP_SURFER, lo: a.lo, hi: a.hi };
+    return { kind: 'ramp', fn: sfRampOf(V, id), lo: a.lo, hi: a.hi };
   }
   // سطور المصدر والمعادلة للمتغير الحالي
   function sfSrcLines(an) {
@@ -3473,9 +3523,9 @@
         'Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5     Ĩ_spec = min(|NDVI − μ| + |NDWI − μ|, 1)     Ĩ_topo = min(|TPI|, 15) ÷ 15'].concat(P ? ['M = (Π Ĩₖ^wₖ)^(1 ÷ Σwₖ)     W_conf = exp(−θ² ÷ (2·18²))'] : []);
     }
     if (SF_PTS.includes(S.v) && S.ptsInfo) {
-      const src = 'من ' + S.ptsInfo.n + ' قراءة في الملف ' + S.ptsInfo.name;
-      if (S.v === 'pse' || S.ptsMethod === 'krig') return [sfFormula(an), src + ' · كريغنغ عادي لأقرب 16 قراءة', sfVgmLine(an)];
-      return [V.f, src + ' (القوة 2، أقرب 12 نقطة)'];
+      const src = 'من ' + S.ptsInfo.n + ' قراءة في الملف ' + S.ptsInfo.name, warn = S.ptsInfo.elev ? [sfElevNote(S.ptsInfo, true)] : [];
+      if (S.v === 'pse' || S.ptsMethod === 'krig') return [sfFormula(an), src + ' · كريغنغ عادي لأقرب 16 قراءة', sfVgmLine(an)].concat(warn);
+      return [V.f, src + ' (القوة 2، أقرب 12 نقطة)'].concat(warn);
     }
     return V.f ? [V.f, V.src] : [V.src];
   }
@@ -3595,39 +3645,39 @@
       sfLines(x, NC.chainIsolines(NC.isolines(Mf, G, [0.5, -0.5])), kk, lv => lv > 0 ? { w: 2.4, c: '#18f2a0', halo: 'rgba(0,0,0,.75)' } : { w: 2.4, c: '#0b0b0b', halo: 'rgba(255,255,255,.85)' });
       if (S.v === 'pts') sfPosts(x, an, kk);
       marks(x, a.z6, EMC);
-      const base = sfBaseImage(an, R);
-      mapCv = sfCanvas(R, R);
-      const m = mapCv.getContext('2d');
-      if (base) { m.drawImage(base, 0, 0); sfFree(base); } else { m.fillStyle = '#e9ecef'; m.fillRect(0, 0, R, R); }
-      m.drawImage(ovCv, 0, 0);
+      mapCv = sfOnBase(an, R, ovCv);
     } else if (id === 'fill') {
-      const cols = a.cols || (a.cols = sfBandColors(a.lv.length + 1));
-      mapCv = sfRaster(G, R, (gx, gy) => cols[sfBand(a.lv, at(Z, gx, gy))]);
-      const x = mapCv.getContext('2d');
-      sfLines(x, a.chains, kk, lv => a.major(lv) ? { w: 1.8, c: 'rgba(18,18,18,.92)' } : { w: 0.9, c: 'rgba(18,18,18,.5)' });
-      sfLabels(x, a.chains, a.major, kk, R, fmt, (c, t, tw, lv, p) => {
+      const cols = a.cols || (a.cols = sfBandColors(a.lv.length + 1, V)), nb = cols.length;
+      const al = sfTransp() ? cols.map((c, b) => Math.round(255 * sfAlpha(nb === 1 ? 0.5 : b / (nb - 1)))) : null;
+      // الخط بين نطاقين يبقى إن ظهر أحدهما
+      const vis = lv => { const b = sfBand(a.lv, lv); return !al || al[b] > 127 || al[b - 1] > 127; };
+      ovCv = sfRaster(G, R, (gx, gy) => { const b = sfBand(a.lv, at(Z, gx, gy)); return !al ? cols[b] : al[b] ? cols[b].concat(al[b]) : null; });
+      const x = ovCv.getContext('2d');
+      sfLines(x, a.chains, kk, lv => !vis(lv) ? null : a.major(lv) ? { w: 1.8, c: 'rgba(18,18,18,.92)' } : { w: 0.9, c: 'rgba(18,18,18,.5)' });
+      sfLabels(x, a.chains, lv => a.major(lv) && vis(lv), kk, R, fmt, (c, t, tw, lv, p) => {
+        // مع الخلفية الشفافة يُكتب الرقم بحافة داكنة بلا مستطيل، حتى لا يظهر مستطيل في نطاق مخفي
+        if (al) { c.lineWidth = 4; c.strokeStyle = 'rgba(0,0,0,.85)'; c.strokeText(t, 0, 1); c.fillStyle = '#fff'; c.fillText(t, 0, 1); return; }
         c.fillStyle = rgb(cols[sfBand(a.lv, at(Z, p[0] / kk, p[1] / kk))]); c.fillRect(-tw / 2, -12, tw, 24);
         c.fillStyle = '#111'; c.fillText(t, 0, 1);
       });
       if (S.v === 'pts') sfPosts(x, an, kk);
-      ovCv = mapCv;
+      mapCv = al ? sfOnBase(an, R, ovCv) : ovCv;
     } else if (id === 'cimg') {
-      const lines = sfCanvas(R, R), x = lines.getContext('2d'), lc = lv => rgb(NC.RAMP_SURFER((lv - a.lo) / (a.hi - a.lo)));
+      const lines = sfCanvas(R, R), x = lines.getContext('2d'), rp = sfRampOf(V, id), lc = lv => rgb(rp((lv - a.lo) / (a.hi - a.lo)));
       sfLines(x, a.chains, kk, lv => a.major(lv) ? { w: 2.8, c: lc(lv), halo: 'rgba(0,0,0,.6)' } : { w: 1.5, c: lc(lv), halo: 'rgba(0,0,0,.45)' });
       sfLabels(x, a.chains, a.major, kk, R, fmt, (c, t, tw) => {
         c.globalCompositeOperation = 'destination-out'; c.fillRect(-tw / 2, -12, tw, 24); c.globalCompositeOperation = 'source-over';
         c.lineWidth = 4; c.strokeStyle = 'rgba(0,0,0,.85)'; c.strokeText(t, 0, 1); c.fillStyle = '#fff'; c.fillText(t, 0, 1);
       });
       ovCv = lines;
-      const base = sfBaseImage(an, R);
-      mapCv = sfCanvas(R, R);
-      const m = mapCv.getContext('2d');
-      if (base) { m.drawImage(base, 0, 0); sfFree(base); } else { m.fillStyle = '#e9ecef'; m.fillRect(0, 0, R, R); }
-      m.drawImage(lines, 0, 0);
+      mapCv = sfOnBase(an, R, lines);
     } else if (id === 'shade') {
-      const hs = NC.hillshadeGrid(Z, G, q.h, a.zf), rp = V.elev ? NC.RAMP_ELEV : NC.RAMP_SURFER, rg = a.hi - a.lo;
-      mapCv = sfRaster(G, R, (gx, gy) => { const c = rp((at(Z, gx, gy) - a.lo) / rg), f = 0.45 + 0.75 * at(hs, gx, gy); return [c[0] * f, c[1] * f, c[2] * f]; });
-      ovCv = mapCv;
+      const hs = NC.hillshadeGrid(Z, G, q.h, a.zf), rp = sfRampOf(V, id), rg = a.hi - a.lo, tr = sfTransp();
+      ovCv = sfRaster(G, R, (gx, gy) => {
+        const t = Math.min(1, Math.max(0, (at(Z, gx, gy) - a.lo) / rg)), c = rp(t), f = 0.45 + 0.75 * at(hs, gx, gy), o = tr ? sfAlpha(t) : 1;
+        return o < 0.004 ? null : [c[0] * f, c[1] * f, c[2] * f, 255 * o];
+      });
+      mapCv = tr ? sfOnBase(an, R, ovCv) : ovCv;
     } else if (id === 'resid') {
       const r = a.res, span = 2.5 * (r.sd || 1);
       mapCv = sfRaster(G, R, (gx, gy) => NC.RAMP_RESID(0.5 + at(r.R, gx, gy) / (2 * span)));
@@ -3669,7 +3719,8 @@
       const c = a.cols, nb = c.length;
       h += bar('linear-gradient(90deg,' + c.map((col, b) => rgb(col) + ' ' + (b / nb * 100).toFixed(2) + '% ' + ((b + 1) / nb * 100).toFixed(2) + '%').join(',') + ')', (a.clip ? '≤ ' : '') + sfFmt(a.lo, zd), (a.clip ? '≥ ' : '') + sfFmt(a.hi, zd));
     } else if (id === 'resid') h += bar(grad(NC.RAMP_RESID), V.lo + ' من محيطه', V.hi + ' من محيطه');
-    else h += bar(grad(id === 'shade' && V.elev ? NC.RAMP_ELEV : NC.RAMP_SURFER), (a.clip ? '≤ ' : '') + sfFmt(a.lo, zd), (a.clip ? '≥ ' : '') + sfFmt(a.hi, zd));
+    else h += bar(grad(sfRampOf(V, id)), (a.clip ? '≤ ' : '') + sfFmt(a.lo, zd), (a.clip ? '≥ ' : '') + sfFmt(a.hi, zd));
+    if (SF_PALK.includes(id) && (sfLook.pal === 'bands' || sfTransp())) h += '<p class="note">الألوان تغيّر المظهر فقط ولا تضيف معلومة: النطاقات الحادة والخلفية الشفافة ترسمان أي تغيّر صغير، حتى الضجيج، حلقاتٍ تشبه الأهداف. احكم بالأرقام والتحقق لا باللون.</p>';
     if (S.v === 'sink' && S.dep && S.dep.length) {
       const L = S.dep;
       h += '<p><b>' + L.length + '</b> منخفض مغلق، أعمقها <b><span class="ltr">' + L[0].depth.toFixed(1) + '</span> م</b> تحت حافته. الأرقام من الأعمق، واضغط رقماً للانتقال إليه:</p><div class="chips">' +
@@ -3693,12 +3744,31 @@
     return h;
   }
   // سطور المصدر وأسباب عدم توفر المتغيرات الأخرى أسفل اللوحة
+  // تنبيه الارتفاعات الفضائية في ملف القراءات: كامل في اللوحة، ومختصر في صفحة الخريطة والملف المصدَّر
+  function sfElevNote(info, short) {
+    const n = info.n, k = info.nInd;
+    if (info.elev === 'gpsv') return short ? 'ارتفاعات GPS Visualizer من نموذج فضائي (نحو 30 م): ' + n + ' نقطة مستوفاة من نحو ' + k + ' قيمة حقيقية، لا قياسات ميدانية'
+      : 'ملف GPS Visualizer: ارتفاعاته مقروءة من نموذج ارتفاع فضائي (خلايا نحو 30 م)، لا مقاسة في الموقع. نقاطه الـ ' + n + ' مستوفاة من نحو ' + k + ' قيمة حقيقية فقط، فكل شكل أصغر من 30 م في الشبكة أو في فلاترها استيفاء، ولا يظهر فيها شيء تحت الأرض.';
+    if (short) return 'إن كانت الارتفاعات من نموذج فضائي فنقاطها الـ ' + n + ' مستوفاة من نحو ' + k + ' قيمة حقيقية (خلايا 30 م)';
+    return (info.elev === 'smooth' ? 'القراءات ناعمة جداً: خطأ التحقق المتقاطع لا يتجاوز أثر تقريب أرقامها أو 5% من تباينها بعد إزالة ميلها العام، وهذا معتاد في الارتفاعات المستوفاة ونادر في قياس الأجهزة. ' : '') +
+      'إن كانت هذه ارتفاعات من GPS Visualizer أو Google Earth أو أي نموذج فضائي، لا من جهاز في الموقع، فنقاطها الـ ' + n + ' مستوفاة من نحو ' + k + ' قيمة حقيقية (خلايا نحو 30 م)، وكل شكل أصغر من 30 م في الشبكة استيفاء لا يدل على شيء تحت الأرض.';
+  }
+  // قراءة التحقق المتقاطع: خطأ الطريقة إلى تباين القراءات بعد إزالة ميلها العام (1 = لا أفضل من المستوي العام)
+  function sfCvRead(S, cv) {
+    const sd = S.ptsInfo && S.ptsInfo.sdRes, e = cv && sd > 0 ? cv.rmse / sd : NaN;
+    if (!Number.isFinite(e)) return '';
+    return ' نسبة خطأ الطريقة المعروضة إلى تباين القراءات بعد إزالة ميلها العام <span class="ltr">' + e.toFixed(e < 0.1 ? 3 : 2) + '</span>: ' +
+      (e < 0.5 ? 'جيدة، الشبكة تتبع تفاصيل القراءات' : e < 0.8 ? 'مقبولة' : 'ضعيفة، القراءات متباعدة على تفاصيلها فما بينها تخمين قريب من الميل العام') + '.' +
+      (S.ptsInfo.elev ? ' والنقاط هنا مستوفاة أصلاً من شبكة أخشن، فالحكم يقيس اتساق الاستيفاء لا دقة القياس.' : '');
+  }
   function sfNotes(an) {
     const S = an.sf, V = SF_VARS[S.v], out = [], seen = new Set(), d = s => fmtDate(s);
     if (V.grp === 's2' && S.s2) out.push('صورة Sentinel-2 بتاريخ ' + d(S.s2.date) + ' (' + S.s2.platform + ') · غيوم داخل المربع ' + Math.round(S.s2.cloud * 100) + '%' + (S.s2.filled > 0.005 ? '، ومُلئ ' + Math.round(S.s2.filled * 100) + '% من الشبكة من الجوار' : ''));
     if (V.grp === 's1' && S.s1) out.push('رادار ' + S.s1.plat + ' مسار ' + dirText(S.s1.dir) + ' ' + S.s1.orbit + ': t₂ ' + d(S.s1.t2) + (S.s1.t1 ? '، وt₁ ' + d(S.s1.t1) : ''));
     if (SF_PTS.includes(S.v) && S.ptsInfo) out.push(S.ptsInfo.n + ' قراءة من ' + S.ptsInfo.name + (S.ptsInfo.out ? ' · ' + S.ptsInfo.out + ' خارج المربع' : '') + (S.ptsInfo.skipped ? ' · ' + S.ptsInfo.skipped + ' سطر غير مقروء' : '') +
-      (S.v === 'pse' || S.ptsMethod === 'krig' ? ' · كريغنغ عادي لأقرب 16 قراءة' : ' · IDW بالقوة 2 لأقرب 12 نقطة') + (S.krig && S.krig.n < S.ptsInfo.n ? ' · دُمجت ' + (S.ptsInfo.n - S.krig.n) + ' قراءة مكررة الموقع بمتوسطها' : ''));
+      (S.v === 'pse' || S.ptsMethod === 'krig' ? ' · كريغنغ عادي لأقرب 16 قراءة' : ' · IDW بالقوة 2 لأقرب 12 نقطة') + (S.krig && S.krig.n < S.ptsInfo.n ? ' · دُمجت ' + (S.ptsInfo.n - S.krig.n) + ' قراءة مكررة الموقع بمتوسطها' : '') +
+      (S.ptsInfo.swapped ? ' · العمود الأول خط الطول (ترتيب Surfer)' : ''));
+    if (SF_PTS.includes(S.v) && S.ptsInfo && S.ptsInfo.elev) out.push(sfElevNote(S.ptsInfo));
     for (const v of ['img', 'dem', 'sink', 'ndvi', 'vv', 'dvv', 'mix']) { const m = S.fail[v]; if (m && !S.Z[v] && !sfWait(S, v) && !seen.has(m)) { seen.add(m); out.push(m); } }
     if (S.s2wait || S.s1wait) out.push('جارٍ تحميل ' + [S.s2wait && 'Sentinel-2', S.s1wait && 'Sentinel-1'].filter(Boolean).join(' و') + ' في الخلفية…');
     return out.length ? '<p class="note">' + out.map(esc).join('<br>') + '</p>' : '';
@@ -3712,6 +3782,15 @@
       SF_GROUPS.map(([gl, vs]) => '<optgroup label="' + gl + '">' + vs.map(v => '<option value="' + v + '"' + (S.v === v ? ' selected' : '') + (S.Z[v] ? '' : ' disabled') + '>' + SF_VARS[v].name + why(v) + '</option>').join('') + '</optgroup>').join('') +
       '</select><button class="btn sm ghost" data-act="sfImport"' + (fail ? ' disabled' : '') + '>قراءاتي CSV</button></div>';
     let extra = '';
+    if (!fail && !six) {
+      const L = sfLook;
+      extra += '<div class="sfz"><label for="sfPal">الألوان</label><select id="sfPal" data-input="sfPal" aria-label="التدرج اللوني لخرائط Surfer">' +
+        SF_PAL.map(([v, l]) => '<option value="' + v + '"' + (L.pal === v ? ' selected' : '') + (v === 'clr' && !L.clr ? ' disabled' : '') + '>' + (v === 'clr' && L.clr ? 'ملف ' + esc(L.clr.name) : l) + '</option>').join('') +
+        '</select><button class="btn sm ghost" data-act="sfClr">ملف ‎.clr</button></div>' +
+        '<div class="sfz"><label for="sfBg">الخلفية</label><select id="sfBg" data-input="sfBg" aria-label="شفافية الخلفية في الكنتور الملوّن والتظليل">' +
+        SF_BG.map(([v, l]) => '<option value="' + v + '"' + (L.bg === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></div>' +
+        (L.bg ? '<div class="opac"><span>المخفي</span><input type="range" min="10" max="90" step="5" value="' + L.p + '" data-input="sfBgP" aria-label="نسبة المقياس المخفية"><span class="ltr">' + L.p + '%</span></div>' : '');
+    }
     if (!fail && (V.grp === 's1' || S.v === 'mix') && an.side >= 200) extra += '<div class="sfz"><label for="sfM">t₁</label><select id="sfM" data-input="sfSarM" aria-label="صورة الرادار الأقدم للمقارنة">' + SF_SARM.map(m => '<option value="' + m + '"' + (S.sarM === m ? ' selected' : '') + '>قبل ' + (m === 1 ? 'شهر' : m === 12 ? 'سنة' : m + ' أشهر') + '</option>').join('') + '</select><span class="muted">مقارنة الرادار</span></div>';
     if (!fail && V.grp === 'mix') extra += '<details class="sfw" open><summary>أوزان مؤشر الأولوية</summary><div class="seg tools n5" role="group" aria-label="نمط الموقع">' +
       SF_WP.map((p, i) => { const on = SF_WK.every((c, j) => S.w[c] === p[j + 1]); return '<button data-act="sfPreset" data-i="' + i + '" aria-pressed="' + on + '"' + (on ? ' class="on"' : '') + '>' + p[0] + '</button>'; }).join('') + '</div>' +
@@ -3720,7 +3799,7 @@
       const ck = S.krig.cv, ci = S.idw.cv, fe = x => '<span class="ltr">' + sfFmt(x, Math.min(6, S.ptsDec + 2)) + '</span>';
       extra += '<div class="seg src" role="radiogroup" aria-label="طريقة الاستيفاء">' + [['krig', 'كريغنغ'], ['idw', 'IDW']].map(([m, l]) => '<button data-act="sfMethod" data-m="' + m + '" class="' + (S.ptsMethod === m ? 'on' : '') + '" role="radio" aria-checked="' + (S.ptsMethod === m) + '"' + (S.v === 'pse' ? ' disabled' : '') + '>' + l + '</button>').join('') + '</div>' +
         '<p class="note">' + esc(sfVgmLine(an)) + (ck && ci ? '<br>التحقق المتقاطع (تُترك كل قراءة وتُقدَّر من البقية): متوسط الخطأ RMSE للكريغنغ ' + fe(ck.rmse) + ' ولـ IDW ' + fe(ci.rmse) + '، والأصغر أدق. ' +
-          (S.ptsMethod === (ck.rmse <= ci.rmse ? 'krig' : 'idw') ? 'المعروضة هي الأدق.' : 'المعروضة ليست الأدق لهذه القراءات.') : '<br>التحقق المتقاطع يحتاج 4 قراءات على الأقل.') + '</p>';
+          (S.ptsMethod === (ck.rmse <= ci.rmse ? 'krig' : 'idw') ? 'المعروضة هي الأدق.' : 'المعروضة ليست الأدق لهذه القراءات.') + sfCvRead(S, S.ptsMethod === 'krig' ? ck : ci) : '<br>التحقق المتقاطع يحتاج 4 قراءات على الأقل.') + '</p>';
     }
     let body;
     if (fail) body = '<p class="legend note">' + esc(S.fail.dem || '') + '<br>' + esc(S.fail.img || '') + '</p>';
@@ -3744,6 +3823,44 @@
     panel.hidden = false;
     panel.classList.toggle('min', panelMin);
     layout();
+  }
+  function sfSetLook(o) {
+    Object.assign(sfLook, o);
+    store.set('sfPal', sfLook.pal); store.set('sfBg', sfLook.bg); store.set('sfBgP', sfLook.p);
+    sfRepaint();
+  }
+  // يعيد رسم الخرائط 7 إلى 11 فقط، فالتدرج لا يغيّر الشبكة ولا التحليل
+  async function sfRepaint() {
+    const an = A, S = an && an.mode === 'surfer' && an.sf;
+    if (!S || !S.a) return;
+    if (!S.ready) return sfBuild();
+    const gen = S.gen, ks = [7, 8, 9, 10, 11];
+    S.ready = false; S.a.cols = null;
+    for (const k of ks) { sfDrop(an.layers[k]); delete an.layers[k]; }
+    if (ks.includes(an.cur) && an.overlay) { map.removeLayer(an.overlay); an.overlay = null; }
+    renderAnalysisPanel();
+    for (const k of ks.includes(an.cur) ? [an.cur].concat(ks.filter(k => k !== an.cur)) : ks) {
+      await tick();
+      if (A !== an || S.gen !== gen) return;
+      let ly;
+      try { ly = await sfMake(an, k); } catch (e) { ly = { err: 'تعذّر رسم هذه الخريطة: ' + ((e && e.message) || e) }; }
+      if (A !== an || S.gen !== gen) { sfDrop(ly); return; }
+      an.layers[k] = ly;
+      if (k === an.cur) sfShow(k); else renderAnalysisPanel();
+    }
+    S.ready = true;
+    renderAnalysisPanel();
+  }
+  async function sfLoadClr(file) {
+    let txt;
+    try { txt = await file.text(); } catch (e) { return toast('تعذّرت قراءة الملف.'); }
+    const C = NC.parseCLR(txt);
+    if (C.err) return toast('لم أستطع قراءة ملف الألوان: ' + C.err + '.', 7000);
+    const nm = file.name.replace(/\.clr$/i, '');
+    sfLook.clr = { name: nm.length > 24 ? nm.slice(0, 22) + '…' : nm, stops: C.stops, alpha: C.alpha };
+    store.set('sfClr', sfLook.clr);
+    toast('حُمّل ملف الألوان ' + sfLook.clr.name + ' (عقد اللون: ' + C.stops.length + (C.alpha ? '، مع شفافية لكل موضع' : '') + ').', 5000);
+    sfSetLook({ pal: 'clr' });
   }
   async function sfRotate() {
     const an = A, S = an && an.sf;
@@ -3827,7 +3944,9 @@
       files.push({ name: 'six/six-layers.csv', data: enc(st.join('\n') + '\n') });
     }
     if (SF_PTS.includes(S.v) && S.pts) files.push({ name: 'surfer/readings.csv', data: enc(['easting,northing,value'].concat(S.pts.map(p => p.E.toFixed(3) + ',' + p.N.toFixed(3) + ',' + p.v)).join('\n') + '\n') });
-    const K = SF_PTS.includes(S.v) && S.krig, cvTxt = K && K.cv && S.idw.cv ? 'RMSE الكريغنغ ' + sfFmt(K.cv.rmse, zd + 2) + ' وIDW ' + sfFmt(S.idw.cv.rmse, zd + 2) : '';
+    const K = SF_PTS.includes(S.v) && S.krig, sdr = S.ptsInfo && S.ptsInfo.sdRes;
+    const cvTxt = K && K.cv && S.idw.cv ? 'RMSE الكريغنغ ' + sfFmt(K.cv.rmse, zd + 2) + ' وIDW ' + sfFmt(S.idw.cv.rmse, zd + 2) +
+      (sdr > 0 ? ' (نسبتهما إلى تباين القراءات بعد إزالة ميلها العام ' + (K.cv.rmse / sdr).toFixed(3) + ' و' + (S.idw.cv.rmse / sdr).toFixed(3) + '، و1 تعني لا أفضل من الميل العام)' : '') : '';
     if (K) {
       // تقارير Surfer المعتادة: المتغير التجريبي والنموذج، والتحقق المتقاطع لكل طريقة، وشبكة σ
       files.push({ name: 'surfer/variogram.csv', data: enc(['lag_m,semivariance,pairs,model'].concat(K.bins.map(b => (b.h * q.h).toFixed(3) + ',' + +b.g.toPrecision(8) + ',' + b.n + ',' + +NC.vgmAt(K.vgm, b.h).toPrecision(8))).join('\n') + '\n') });
@@ -3849,6 +3968,8 @@
       'X (Easting): ' + q.E0 + ' – ' + q.E1 + '   Y (Northing): ' + q.N0 + ' – ' + q.N1,
       'Z: ' + sfTitle(an),
     ].concat(srcL.map(s => '    ' + s), [
+      'ألوان الخرائط 7 إلى 11: ' + (sfLook.pal === 'clr' && sfLook.clr ? 'ملف ' + sfLook.clr.name + '.clr' : (SF_PAL.find(p => p[0] === sfLook.pal) || SF_PAL[0])[1]) +
+        (sfTransp() ? ' · خلفية شفافة: ' + (sfLook.bg ? SF_BG.find(b => b[0] === sfLook.bg)[1] + ' ' + sfLook.p + '% من المقياس' : 'من ملف الألوان') + ' (الكنتور الملوّن والتظليل)' : ''),
       'Z الأدنى ' + f(a.st.min, zd + 1) + ' · الأعلى ' + f(a.st.max, zd + 1) + ' · المتوسط ' + f(a.st.mean, zd + 1) + ' · الانحراف المعياري ' + f(a.st.sd, zd + 2),
       'الفاصل بين خطوط الكنتور: ' + f(a.iv, a.dec),
       '',
@@ -3934,7 +4055,7 @@
       '<p><b>مؤشر الأولوية المركب وصوره الست</b>: (1) تغيّر الرادار ' + f('Ĩ_sar = min(|Z_Δ|, 3.5) ÷ 3.5') + ' و' + f('Z_Δ = (Δσ⁰ − μ_Δ) ÷ σ_Δ') + '، (2) التباين الطيفي ' + f('Ĩ_spec = min(|NDVI − μ_NDVI| + |NDWI − μ_NDWI|, 1)') + ' وμ متوسط المربع، (3) التضاريس ' + f('Ĩ_topo = min(|TPI|, 15) ÷ 15') +
         '، (4) التوافق بين المصادر ' + f('M = (Ĩ_sar^w_sar · Ĩ_spec^w_spec · Ĩ_topo^w_topo)^(1 ÷ Σw)') + ' يرتفع فقط حيث تتفق المصادر كلها، (5) قناع الثقة ' + f('W_conf = exp(−θ² ÷ (2·18²))') + ' يخفّض المنحدرات الشديدة حيث يتشوه الرادار، (6) ' + f('P = W_conf · (w_sar·Ĩ_sar + w_spec·Ĩ_spec + w_topo·Ĩ_topo + w_agree·M) ÷ Σw') + '. ' +
         'أزرار نمط الموقع تضبط الأوزان (رادار، طيف، تضاريس، توافق): متوازن (30، 25، 25، 20) وهو الافتراضي، وزراعي (25، 40، 15، 20)، وجاف صخري (35، 15، 30، 20)، وطبوغرافي (25، 20، 35، 20)، والتغيّر (40، 25، 15، 20)، ثم تعدّلها بالأشرطة إن شئت. ملف ZIP يضم الصور الست شبكات Surfer وملفاً واحداً بكل أعمدتها، ونقاط الأولوية فوق 0.65.</p>' +
-      '<p><b>قراءاتي الميدانية</b>: ملف CSV بأعمدة ' + f('lat,lon,value') + ' أو ' + f('easting,northing,value') + ' (UTM من نطاق المربع)، مثل قراءات مقاومية أو مغناطيسية أو مناسيب الماء في الآبار. تُحوَّل إلى شبكة بطريقتين: ' +
+      '<p><b>قراءاتي الميدانية</b>: ملف CSV بأعمدة ' + f('lat,lon,value') + ' أو ' + f('easting,northing,value') + ' (UTM من نطاق المربع)، مثل قراءات مقاومية أو مغناطيسية أو مناسيب الماء في الآبار. ويُقرأ أيضاً ملف GPS Visualizer (عمود altitude) وملف Surfer ' + f('.dat') + ' الذي يبدأ بخط الطول. ارتفاعات GPS Visualizer وGoogle Earth من نموذج فضائي دقته نحو 30 م لا من جهاز، فنقاطها الكثيفة مستوفاة من قيم قليلة ولا تُظهر شيئاً تحت الأرض، وينبّه التطبيق إلى ذلك. تُحوَّل إلى شبكة بطريقتين: ' +
         '<b>الكريغنغ العادي</b> (الطريقة الافتراضية في Surfer): ' + f('Z = Σ λᵢ·zᵢ ، Σ λᵢ = 1') + ' بأوزان تُحسب من <b>المتغير</b> ' + f('γ(h) = Σ (zᵢ − zⱼ)² ÷ 2N(h)') + ' الذي يُطابَق آلياً بنموذج كروي أو أسي (أثر الكتلة c₀ والعتبة c والمدى a) أو خطي أو قوة ' + f('γ = c₀ + c·dᵖ') + ' (للقراءات ذات الاتجاه العام)، ومعه خريطة خطأ التقدير ' + f('σ') + '؛ و<b>IDW</b>: ' + f('Z = Σ wᵢ·zᵢ ÷ Σ wᵢ ، wᵢ = 1 ÷ dᵢ²') + ' لأقرب 12 نقطة. ' +
         '<b>التحقق المتقاطع</b> يترك كل قراءة ويقدّرها من البقية، ثم يقارن متوسط الخطأ RMSE للطريقتين ويعرض الأدق، ويمكنك التبديل بينهما.</p>' +
       '<p><b>للمياه</b>: ' + f('TWI = ln(a ÷ tan β)') + ' مؤشر الرطوبة الطبوغرافي من نموذج الارتفاع (أين يتجمع الجريان السطحي)، و' + f('MNDWI = (B3 − B11) ÷ (B3 + B11)') + ' من Sentinel-2 للماء المكشوف على السطح. كلاهما يصف السطح، ولا يرى المياه الجوفية؛ لمعرفة ما تحت الأرض تحتاج قراءات ميدانية (سبر كهربائي أو آبار) تحوّلها هنا إلى خرائط.</p>' +
@@ -3942,6 +4063,10 @@
       '<h4>الطبقات الست</h4>' + SF_SIX.map((m, i) => '<p><b>' + (i + 1) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
       '<p>درجة الشذوذ في الطبقات 1 و5 و6: ' + f('Z = (V − μ_local) ÷ σ_local') + '، حيث ' + f('μ_local') + ' متوسط نافذة عرضها نحو خُمس الضلع، و' + f('σ_local') + ' الانحراف النموذجي للفروق المحلية (بعد طرح الميل العام) حتى لا يُخفي المعلَم الكبير نفسه. لتغيّر الرادار والمؤشر المركب تُحسب على كامل المربع ' + f('Z_Δ = (Δ − μ_Δ) ÷ σ_Δ') + ' كما في معادلة الفرق الزمني. البارز ما تجاوز ' + f('|Z| ≥ 2') + '.</p>' +
       '<h4>خرائط Surfer</h4>' + SF_LAYERS.map((m, i) => '<p><b>' + (i + 7) + ' · ' + m.name + '</b>: ' + m.what + '</p>').join('') +
+      '<p><b>الألوان والشفافية</b> (للخرائط 7 إلى 11): تدرج Surfer الافتراضي، أو قوس قزح متوازن ' + f('CET-R4') + ' والنار ' + f('CET-L3') + ' من خرائط Peter Kovesi المنتظمة إدراكياً (CC BY 4.0)، ' +
+        'أو ' + f('batlow') + ' و' + f('vik') + ' من الخرائط العلمية لـ Fabio Crameri (MIT)، أو نطاقات حادة عالية التباين. ويُستورد أي ملف ألوان Surfer ' + f('.clr') + ' (الإصدار 1 «الموضع R G B» والإصدار 2 مع شفافية كل عقدة)، ' +
+        'كملفات Golden Software المجانية أو ملفاتك. «الخلفية» تجعل القيم الدنيا أو العليا أو الوسطى شفافة في الكنتور الملوّن والتظليل كخيار Opacity Mapping في Surfer، فتبقى الأشكال وحدها فوق صورة القمر وفي KMZ. ' +
+        'الألوان لا تغيّر الشبكة ولا تضيف معلومة: النطاقات الحادة والخلفية الشفافة تُظهر حتى الضجيج حلقاتٍ تشبه الأهداف.</p>' +
       '<p><b>الحفظ</b>: «حفظ الصورة» للخريطة المعروضة، و«حفظ الصور الست» لمجموعتها، و«حزمة Surfer» ملف ZIP فيه الصور الاثنتا عشرة مع شبكات ' + f('.grd') + ' تفتح في Surfer، وGeoTIFF لبرنامج Global Mapper، وملف النقاط CSV، وجداول المناطق.</p>' +
       '<p class="note">كل هذه الطبقات تصف سطح الأرض فقط. صور الأقمار المرئية لا تحوي حرارة ولا ترى العمق، ورادار Sentinel-1 (موجة C) لا يخترق إلا سنتيمترات قليلة من التربة الجافة. المنطقة البارزة تعني أن المكان يختلف عن محيطه أو تغيّر، ولا تدل على شيء مدفون أو فراغ تحت الأرض.</p>');
   }
@@ -4994,6 +5119,9 @@
     if (d === 'sfVar') sfSetVar(t.value);
     else if (d === 'sfSarM') sfSetSarM(+t.value);
     else if (d === 'sfW') { const S = A.sf; S.w[t.dataset.v] = +t.value; store.set('sfW2', S.w); sfMixUpdate(A, true); }
+    else if (d === 'sfPal') sfSetLook({ pal: t.value });
+    else if (d === 'sfBg') sfSetLook({ bg: t.value });
+    else if (d === 'sfBgP') sfSetLook({ p: +t.value });
   });
   panel.addEventListener('click', e => {
     const b = e.target.closest('[data-act]');
@@ -5078,6 +5206,7 @@
       sfLayer: () => sfShow(+b.dataset.k),
       sfGrp: () => { const S = A.sf; sfShow(b.dataset.g === 'six' ? S.last.six : S.last.sf); },
       sfImport: () => $('#sfFile').click(),
+      sfClr: () => $('#sfClrFile').click(),
       sfMethod: () => sfSetMethod(b.dataset.m),
       sfPreset: () => { const S = A.sf; SF_WK.forEach((c, j) => { S.w[c] = SF_WP[+b.dataset.i][j + 1]; }); store.set('sfW2', S.w); sfMixUpdate(A, true); },
       sfView: () => sfViewer(A.cur),
@@ -5198,6 +5327,7 @@
     return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
   };
   $('#sfFile').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) sfImportFile(f); });
+  $('#sfClrFile').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) sfLoadClr(f); });
   $('#fileIn').addEventListener('change', async e => {
     const f = e.target.files[0];
     e.target.value = '';
