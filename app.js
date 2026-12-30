@@ -12,7 +12,7 @@
     return;
   }
 
-  const VERSION = '2.9';
+  const VERSION = '3.0';
   /* ---------- أدوات صغيرة ---------- */
   const store = {
     get(k, d) { try { const v = localStorage.getItem('narsis.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -30,6 +30,11 @@
   };
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const topH = () => $('#top').offsetHeight;
+  // الحاسوب: اللوحة بجانب الخريطة لا فوقها (يطابق استعلام الحاسوب في index.html)
+  const desk = matchMedia('(min-width: 900px) and (min-height: 500px)');
+  // الإرشادات تتبع طريقة الإدخال: الفأرة في الحاسوب، واللمس في الهاتف
+  const mouse = matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const HOLD = mouse ? 'انقر بالزر الأيمن' : 'اضغط مطولاً', TAP = mouse ? 'انقر' : 'المس';
 
   const ico = p => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
   const I = {
@@ -219,14 +224,23 @@
   const ovOp = () => A && A.hideOv ? 0 : A ? A.opacity : 1;
   const headBtns = () => '<button class="x' + (A && A.hideOv ? ' on' : '') + '" data-act="pEye" aria-pressed="' + !!(A && A.hideOv) + '" aria-label="' + (A && A.hideOv ? 'إظهار الطبقة' : 'إخفاء الطبقة لرؤية الخريطة') + '">' + (A && A.hideOv ? I.eyeOff : I.eye) + '</button>' +
     '<button class="x" data-act="pMin" aria-expanded="' + !panelMin + '" aria-label="' + (panelMin ? 'إظهار اللوحة' : 'تصغير اللوحة لرؤية الخريطة') + '">' + (panelMin ? I.up : I.down) + '</button>';
+  let botPx = 0;
   function layout() {
-    const root = document.documentElement.style;
-    const below = $('#tools').offsetHeight + (panel.hidden ? 0 : panel.offsetHeight), tb = $('#timeBar');
+    const root = document.documentElement.style, d = desk.matches, tb = $('#timeBar');
+    const below = d ? 0 : $('#tools').offsetHeight + (panel.hidden ? 0 : panel.offsetHeight);
     root.setProperty('--top', topH() + 'px');
+    root.setProperty('--pw', (d && !panel.hidden && !panel.classList.contains('min') ? panel.offsetWidth : 0) + 'px');
     root.setProperty('--tbB', below + 'px');
     // أدوات الخريطة والرسائل ترتفع فوق الشريط الزمني حين يظهر
-    root.setProperty('--bottom', (below + (tb.hidden ? 0 : tb.offsetHeight + 8)) + 'px');
+    botPx = below + (tb.hidden ? 0 : tb.offsetHeight + 8);
+    root.setProperty('--bottom', botPx + 'px');
+    // في الحاسوب تضيق الخريطة حين تُفتح اللوحة بجانبها: يعرف Leaflet مقاسها الجديد قبل أي fitBounds بعدها
+    map.invalidateSize({ pan: false });
   }
+  // هامش fitBounds السفلي: لوحة الهاتف تغطي نحو نصف الشاشة، ولوحة الحاسوب بجانب الخريطة
+  const padBR = f => [16, (desk.matches ? botPx : Math.round(innerHeight * f)) + 16];
+  // وأزرار الخريطة في الحاسوب على يسارها (عرضها 46 مع الهامش)
+  const padL = () => desk.matches ? 66 : 16;
   const ro = new ResizeObserver(layout);
   ro.observe($('#top')); ro.observe(panel); ro.observe($('#tools')); ro.observe($('#timeBar'));
   addEventListener('resize', layout);
@@ -730,7 +744,7 @@
     box.hidden = false;
     // الرابط المختصر لا يحمل الإحداثيات ولا يمكن فتحه من التطبيق، والبحث بالاسم فيه يعطي مكاناً آخر
     if (/^(https?:\/\/)?([\w-]+\.)?(maps\.app\.goo\.gl|goo\.gl|g\.co|bit\.ly)\//i.test(q)) {
-      box.innerHTML = '<p style="padding:10px 14px;margin:0">هذا رابط مختصر، ولا يحمل الإحداثيات بداخله، ولا يستطيع التطبيق فتحه. افتحه في خرائط Google، ثم اضغط مطولاً على الدبوس وانسخ الإحداثيات (مثل 33.5138, 36.2765) والصقها هنا. أو اضغط «مشاركة» وانسخ الرابط الكامل.</p>';
+      box.innerHTML = '<p style="padding:10px 14px;margin:0">هذا رابط مختصر، ولا يحمل الإحداثيات بداخله، ولا يستطيع التطبيق فتحه. افتحه في خرائط Google، ثم ' + HOLD + ' على الدبوس وانسخ الإحداثيات (مثل 33.5138, 36.2765) والصقها هنا. أو اضغط «مشاركة» وانسخ الرابط الكامل.</p>';
       return;
     }
     if (/^https?:\/\//i.test(q) || /^geo:/i.test(q)) {
@@ -862,7 +876,7 @@
         ? '<div class="list">' + arr.map(({ p, d }) => '<button class="item" data-act="go" data-id="' + esc(p.id) + '"><span class="dot" style="background:' + (PIN_COLORS[p.color] || PIN_COLORS.green) + '"></span><span class="nm">' + esc(p.name) + '<small>' +
           (d != null ? 'يبعد ' + NC.fmtDistance(d) + ' باتجاه ' + NC.cardinalTo(NC.bearing(S.me, p)) : '<span class="ltr">' + llText(p, 5) + '</span>') + '</small></span></button>').join('') +
           '</div><div class="acts"><button class="btn sm ghost" data-act="exp">تصدير الكل (KMZ)</button></div>'
-        : '<p class="muted">لا توجد مواقع محفوظة بعد. اضغط مطولاً على أي نقطة في الخريطة ثم اختر «ضع دبوساً هنا».</p>'),
+        : '<p class="muted">لا توجد مواقع محفوظة بعد. ' + HOLD + ' على أي نقطة في الخريطة ثم اختر «ضع دبوساً هنا».</p>'),
       {
         go: b => {
           const p = places.find(x => x.id === b.dataset.id);
@@ -1482,7 +1496,7 @@
     A.inner = L.rectangle(rb, { color: '#ffffff', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
     panelMode = 'analysis';
     renderAnalysisPanel();
-    map.fitBounds(rb, { paddingTopLeft: [16, topH() + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 18 });
+    map.fitBounds(rb, { paddingTopLeft: [padL(), topH() + 16], paddingBottomRight: padBR(0.48), maxZoom: 18 });
     loadDEM(center, side).then(D => {
       if (id !== runId) return;
       A.dem = D;
@@ -1676,7 +1690,7 @@
     A.inner = L.rectangle(rb, { color: '#ffffff', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
     panelMode = 'analysis';
     renderAnalysisPanel();
-    map.fitBounds(rb, { paddingTopLeft: [16, topH() + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.52) + 16], maxZoom: 18 });
+    map.fitBounds(rb, { paddingTopLeft: [padL(), topH() + 16], paddingBottomRight: padBR(0.52), maxZoom: 18 });
     stSearch();
   }
 
@@ -2218,7 +2232,7 @@
     };
     const redraw = () => { if (!raf) raf = requestAnimationFrame(draw); };
     msg('');
-    wrap.querySelector('.v3hint').textContent = 'اسحب بإصبع للتدوير، وبإصبعين للتكبير · التضاريس من نموذج ارتفاع بدقة نحو 30 م · التضخيم ×' + exag;
+    wrap.querySelector('.v3hint').textContent = (mouse ? 'اسحب بالفأرة للتدوير، والعجلة للتكبير' : 'اسحب بإصبع للتدوير، وبإصبعين للتكبير') + ' · التضاريس من نموذج ارتفاع بدقة نحو 30 م · التضخيم ×' + exag;
     const ptrs = new Map();
     cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); });
     cv.addEventListener('pointermove', e => {
@@ -3198,7 +3212,7 @@
     panelMode = 'analysis';
     renderAnalysisPanel();
     const tb = $('#targetBar'), tbH = tb && !tb.hidden ? tb.offsetHeight + 8 : 0;
-    map.fitBounds(bb, { paddingTopLeft: [16, topH() + tbH + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 20 });
+    map.fitBounds(bb, { paddingTopLeft: [padL(), topH() + tbH + 16], paddingBottomRight: padBR(0.48), maxZoom: 20 });
     const an = A, S = an.sf, why = e => (e && e.message) || 'خطأ في الاتصال', wantDem = side >= 150, wantSat = side >= 200;
     if (!wantDem) for (const k of SF_DEMV) S.fail[k] = 'نموذج الارتفاع دقته نحو 30 م، فلا يصلح لمربع أصغر من 150 م.';
     if (!wantSat) for (const k of SF_S2.concat(SF_S1)) S.fail[k] = 'بكسل Sentinel عرضه 10 إلى 20 م، فلا يصلح لمربع أصغر من 200 م.';
@@ -4853,7 +4867,7 @@
     panelMode = 'analysis';
     renderAnalysisPanel();
     const tb = $('#targetBar'), tbH = tb && !tb.hidden ? tb.offsetHeight + 8 : 0;
-    map.fitBounds(rb, { paddingTopLeft: [16, topH() + tbH + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 19 });
+    map.fitBounds(rb, { paddingTopLeft: [padL(), topH() + tbH + 16], paddingBottomRight: padBR(0.48), maxZoom: 19 });
     // صورة القمر للمقارنة ولوصف الفئات، في الخلفية
     loadImagery(center, side).then(r => { if (A && A.id === id) A.ai.im = r; }).catch(() => {});
     aiRun();
@@ -5007,7 +5021,7 @@
     const X = A && A.mode === 'ai' && A.ai;
     if (!X || !X.picking || X.tool !== 'sim') return;
     const b = X.win.bounds, ll = e.latlng;
-    if (ll.lat < b.s || ll.lat > b.n || ll.lng < b.w || ll.lng > b.e) { toast('المس نقطة داخل المربع'); return; }
+    if (ll.lat < b.s || ll.lat > b.n || ll.lng < b.w || ll.lng > b.e) { toast(TAP + ' نقطة داخل المربع'); return; }
     if (X.refs.length >= 6) X.refs.shift();
     X.refs.push({ lat: ll.lat, lng: ll.lng });
     aiRun();
@@ -5018,7 +5032,7 @@
       const st = R ? aiSimStats(an) : null;
       return '<div dir="ltr"><div class="bar" style="background:' + gradientCSS(t => AI_RAMP_SIM(t)) + '"></div><div class="barl"><span>0.4</span><span>1.0</span></div></div>' +
         '<p>المرجع: <b>' + (X.refs.length ? X.refs.length + ' ' + (X.refs.length === 1 ? 'نقطة اخترتها' : 'نقاط اخترتها') : 'مركز المربع') + '</b>. الألوان الساطعة تشبهه أكثر.</p>' +
-        '<div class="chips"><button class="chip' + (X.picking ? ' on' : '') + '" data-act="aiPick">' + (X.picking ? 'المس الخريطة لإضافة مرجع…' : 'اختر نقاطاً مرجعية') + '<small>حتى 6 نقاط</small></button>' +
+        '<div class="chips"><button class="chip' + (X.picking ? ' on' : '') + '" data-act="aiPick">' + (X.picking ? TAP + ' الخريطة لإضافة مرجع…' : 'اختر نقاطاً مرجعية') + '<small>حتى 6 نقاط</small></button>' +
         (X.refs.length ? '<button class="chip" data-act="aiRefClr">العودة إلى المركز</button>' : '') + '</div>' +
         '<div class="opac"><span>حد التشابه</span><input type="range" min="50" max="99" value="' + Math.round(X.thr * 100) + '" data-input="aiThr" aria-label="حد التشابه"><span class="ltr">' + X.thr.toFixed(2) + '</span></div>' +
         (st ? '<p id="aiStat">' + aiSimText(an) + '</p>' : '') +
@@ -5470,7 +5484,7 @@
     A.inner = L.rectangle(rb, { color: '#ffffff', weight: 1.5, dashArray: '5 6', fill: false, interactive: false });
     panelMode = 'analysis';
     renderAnalysisPanel();
-    map.fitBounds(rb, { paddingTopLeft: [16, topH() + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 20 });
+    map.fitBounds(rb, { paddingTopLeft: [padL(), topH() + 16], paddingBottomRight: padBR(0.48), maxZoom: 20 });
 
     const imgJob = loadImagery(center, side).then(async r => {
       if (id !== runId) return;
@@ -5672,7 +5686,7 @@
     bsDraw();
     renderAnalysisPanel();
     const tb = $('#targetBar'), tbH = tb && !tb.hidden ? tb.offsetHeight + 8 : 0;
-    map.fitBounds(L.latLngBounds(X.ringLL.concat([[X.tap.lat, X.tap.lng]])), { paddingTopLeft: [16, topH() + tbH + 16], paddingBottomRight: [16, Math.round(innerHeight * 0.48) + 16], maxZoom: 17 });
+    map.fitBounds(L.latLngBounds(X.ringLL.concat([[X.tap.lat, X.tap.lng]])), { paddingTopLeft: [padL(), topH() + tbH + 16], paddingBottomRight: padBR(0.48), maxZoom: 17 });
   }
 
   function bsDraw() {
@@ -5737,7 +5751,7 @@
         (X.snapR ? ' لم تقع نقطتك على أي مجرى في نموذج الارتفاع؛ وإن كانت على نهر كبير كالفرات فسطح مائه العريض يظهر أرضاً منبسطة، وهذا حوض وادٍ قريب منه لا حوض النهر.' : ''));
       if (B.relief < 10) notes.push('فرق الارتفاع في الحوض ' + NC.fmtInt(B.relief) + ' م فقط، وهو قريب من خطأ نموذج الارتفاع في الأرض المنبسطة (2 إلى 5 م): حدود الحوض واتجاه الجريان هنا تقريبيان جداً.');
       if (X.rows[0] && X.rows[0].spill === 'saddle') notes.push('حتى سد بارتفاع 1 م يفيض ماؤه إلى حوض مجاور: الأرض حول المصب منبسطة أو هو على مروحة فيضية، فالموقع لا يناسب سداً. جرّب نقطة أعلى في الوادي حيث يضيق.');
-      if (B.area < 5e4) notes.push('الحوض صغير جداً: غالباً لم تقع النقطة على مجرى. اضغط مطولاً أقرب إلى خط الوادي وأعد الحساب.');
+      if (B.area < 5e4) notes.push('الحوض صغير جداً: غالباً لم تقع النقطة على مجرى. ' + HOLD + ' أقرب إلى خط الوادي وأعد الحساب.');
       if (!X.rows.some(r => r.mask && r.volume > 0)) notes.push('لا تتكوّن بحيرة خلف سد هنا: النقطة على سفح أو في سهل مفتوح.');
       if (R.Q > 0) notes.push('ذروة التصريف بالمخطط المثلثي لـ SCS، بافتراض أن المطرة تهطل في مدة قصيرة قريبة من زمن التركيز (' + bsMin(B.tc) + ')؛ إن طال هطولها فالذروة أقل.');
       notes.push('ماء:ردم = سعة البحيرة ÷ حجم ردم سد ترابي تقريبي (قمة 3 م، ميول 3:1 و2.5:1، هامش أمان 1 م). كلما كبرت كان الموقع أوفر؛ استعملها للمقارنة بين المواقع لا للتصميم.');
@@ -5913,7 +5927,7 @@
       sfRot: sfRotate,
       aiTool: () => { const X = A.ai; X.tool = b.dataset.t; X.picking = false; store.set('aiTool', X.tool); aiRun(); },
       aiYear: () => { A.ai.year = +b.dataset.y; aiRun(); },
-      aiPick: () => { const X = A.ai; X.picking = !X.picking; if (X.picking) { panelMin = true; toast('المس نقطة أو أكثر داخل المربع الذهبي على الخريطة', 4000); } renderAnalysisPanel(); },
+      aiPick: () => { const X = A.ai; X.picking = !X.picking; if (X.picking) { panelMin = true; toast(TAP + ' نقطة أو أكثر داخل المربع الذهبي على الخريطة', 4000); } renderAnalysisPanel(); },
       aiRefClr: () => { A.ai.refs = []; A.ai.picking = false; aiRun(); },
       aiK: () => { A.ai.k = +b.dataset.k; store.set('aiK', A.ai.k); aiRun(); },
       aiGo: () => {
@@ -6097,7 +6111,7 @@
       panelMode = 'analysis'; renderAnalysisPanel(); return;
     }
     openSheet(sheetHead('تحليل مركز الخريطة') +
-      '<p class="muted">حرّك الخريطة حتى تكون العلامة فوق المكان، أو اضغط مطولاً على أي نقطة في الخريطة.</p>' + sizeChips() +
+      '<p class="muted">حرّك الخريطة حتى تكون العلامة فوق المكان، أو ' + HOLD + ' على أي نقطة في الخريطة.</p>' + sizeChips() +
       '<button class="btn" style="width:100%" data-act="go">حلّل هذا المربع</button>',
       { size: pickSize, mode: pickMode, go: () => { const c = map.getCenter(); runAnalysis({ lat: c.lat, lng: c.lng }, curSize(), modeSel); } });
     back.hidden = true;
@@ -6138,7 +6152,7 @@
 
   function openMore() {
     const install = standalone() ? '' : deferredPrompt
-      ? '<button class="item" data-act="install"><span class="nm">ثبّت التطبيق على الشاشة الرئيسية<small>يعمل بعدها بملء الشاشة كأي تطبيق</small></span></button>'
+      ? '<button class="item" data-act="install"><span class="nm">' + (mouse ? 'ثبّت التطبيق على الحاسوب<small>يفتح بعدها في نافذة خاصة به كأي برنامج</small>' : 'ثبّت التطبيق على الشاشة الرئيسية<small>يعمل بعدها بملء الشاشة كأي تطبيق</small>') + '</span></button>'
       : isIOS ? '<div class="item"><span class="nm">لتثبيته على iPhone<small>اضغط زر المشاركة في Safari ثم «إضافة إلى الشاشة الرئيسية».</small></span></div>' : '';
     openSheet(sheetHead('المزيد <small class="muted">الإصدار ' + VERSION + '</small>') + '<div class="list">' +
       '<button class="item" data-act="imp"><span class="nm">استيراد ملف KMZ أو KML<small>من Google Earth أو Global Mapper أو أي تطبيق آخر</small></span></button>' +
@@ -6167,7 +6181,7 @@
   function openGuide(first) {
     openSheet('<h3>أهلاً بك في تحليل أقمار المهندس نرسيس</h3><p class="muted">أدوات مساحة وتحليل للأرض فوق صور الأقمار الصناعية. مجاني بالكامل، بلا حساب ولا رصيد، ومواقعك تبقى على جهازك.</p>' +
       '<ol class="steps"><li>ابحث في الشريط العلوي باسم مكان، أو الصق إحداثيات أو رابط خرائط Google.</li>' +
-      '<li><b>اضغط مطولاً</b> على أي نقطة في الخريطة: حلّلها، أو ضع دبوساً، أو اجعلها هدفاً تمشي إليه بالبوصلة.</li>' +
+      '<li><b>' + HOLD + '</b> على أي نقطة في الخريطة: حلّلها، أو ضع دبوساً، أو اجعلها هدفاً تمشي إليه بالبوصلة.</li>' +
       '<li>في التحليل اختر حجم المربع، ثم تنقّل بين الطبقات الثماني (ومنها NDVI والرطوبة من Sentinel-2) وحرّك الشفافية لتقارنها بالصورة.</li>' +
       '<li>«الوضع الجيولوجي» يحلل مساحات من 1 إلى 5 كم في 11 طبقة: تمييز الصخور، أكاسيد الحديد والحديد الثلاثي والثنائي، القبعة الحديدية، معادن الطين، بصمتا الحديد والطين بتقنية كروستا، تطابق مؤشرات الحديد والطين، الصدوع المحتملة، والمنخفضات المغلقة. كلها لسطح الأرض فقط.</li>' +
       '<li>«استوديو الأقمار» يفتح أرشيف Sentinel-2 لمربع من 1 إلى 50 كم بكل تواريخه: اختر الصورة من الشريط، ثم اعرضها بـ12 تركيبة ألوان أو 35 مؤشراً في 6 مجالات أو معادلتك الخاصة، مع توزيع القيم ومساحة كل فئة. وقارن تاريخين بالسحب أو بخريطة التغيّر، وارسم سلسلة زمنية، وصنّف الأرض تلقائياً أو قسّم المؤشر إلى مناطق. التصدير: KMZ وGeoTIFF وCSV.</li>' +
@@ -6189,7 +6203,7 @@
       '<p style="margin:6px 0">' + m.what + '</p><p style="margin:6px 0">' + m.read + '</p><p class="muted" style="margin:6px 0">' + m.limit + '</p></div>').join('') + '</div>';
     openSheet(sheetHead('شرح الطبقات') + block('تحليل الأرض', LAYERS) + block('الوضع الجيولوجي', GEO_LAYERS) +
       '<h3 style="font-size:15px;margin:12px 0 4px">حوض التصريف وحصاد المياه</h3><div class="list"><div class="item" style="display:block">' +
-      '<p style="margin:6px 0">اضغط مطولاً على أي نقطة في وادٍ ثم «حوض التصريف وحصاد المياه من هنا» (أو زر النقطة الزرقاء في طبقة الجريان). يتتبّع التطبيق كل ما يصب في النقطة من نموذج الارتفاع، ويوسّع البيانات تلقائياً حتى 48 كم إن كان الحوض كبيراً.</p>' +
+      '<p style="margin:6px 0">' + HOLD + ' على أي نقطة في وادٍ ثم «حوض التصريف وحصاد المياه من هنا» (أو زر النقطة الزرقاء في طبقة الجريان). يتتبّع التطبيق كل ما يصب في النقطة من نموذج الارتفاع، ويوسّع البيانات تلقائياً حتى 48 كم إن كان الحوض كبيراً.</p>' +
       '<p style="margin:6px 0">تحصل على: حدود الحوض ومساحته، شبكة المجاري برتب Strahler، أطول مسار جريان وزمن التركيز (Kirpich)، حجم الجريان وذروته لمطرة تختارها حسب غطاء الأرض (SCS-CN)، وجدول سد عند المصب بارتفاعات من 1 إلى 15 م: طوله وسعة بحيرته ونسبة الماء إلى الردم، مع رسم البحيرة على الخريطة.</p>' +
       '<p style="margin:6px 0">يمر محور السد بالمصب، ويُختار له أقصر عبور للوادي ضمن 40° من العمودي على المجرى. ويُتتبّع مسار الماء من كل نقطة في البحيرة: إن خرج إلى وادٍ لا يعود إلى السد فهذا فيضان من سرج، ويتوقف الجدول عند ذلك الارتفاع. نسبة الماء إلى الردم أداة لمقارنة المواقع: كلما كبرت كان الموقع أوفر.</p>' +
       '<p style="margin:6px 0">الأداة للأودية والروافد. الأنهار الكبيرة في السهول (الفرات والخابور مثلاً) يظهر سطح مائها العريض في نموذج الارتفاع أرضاً منبسطة لا مجرى متصلاً، فالضغط على النهر نفسه يعطي حوض وادٍ محلي صغير أو حداً أدنى «أو أكثر»، لا حوض النهر. وفي الأرض المنبسطة عموماً (فرق ارتفاع أقل من 10 م) تكون حدود الحوض تقريبية جداً، وينبّهك التطبيق إلى ذلك.</p>' +
